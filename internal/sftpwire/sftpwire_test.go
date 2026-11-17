@@ -196,6 +196,21 @@ func TestDecodeRequestUnsupported(t *testing.T) {
 			b:    testutil.Wire{}.Byte(200).U32(12).Str("hardlink@openssh.com").Str("/a").Str("/b"),
 			want: sftpwire.UnsupportedError{ID: 12, Type: sftpwire.TypeExtended, Extension: "hardlink@openssh.com"},
 		},
+		{
+			name: "request of a later protocol version",
+			b:    testutil.Wire{}.Byte(21).U32(13).Str("/a").U32(0),
+			want: sftpwire.UnsupportedError{ID: 13, Type: sftpwire.PacketType(21)},
+		},
+		{
+			name: "unassigned type with only an ID",
+			b:    testutil.Wire{}.Byte(99).U32(14),
+			want: sftpwire.UnsupportedError{ID: 14, Type: sftpwire.PacketType(99)},
+		},
+		{
+			name: "type zero",
+			b:    testutil.Wire{}.Byte(0).U32(15),
+			want: sftpwire.UnsupportedError{ID: 15, Type: sftpwire.PacketType(0)},
+		},
 	}
 
 	for _, tt := range tests {
@@ -219,6 +234,7 @@ func TestDecodeRejectsMalformedPackets(t *testing.T) {
 		b      testutil.Wire
 	}{
 		{name: "request without an ID", decode: decodeRequest, b: testutil.Wire{}.Byte(17).U32(0)[:3]},
+		{name: "unknown type without an ID", decode: decodeRequest, b: testutil.Wire{}.Byte(99).U32(0)[:3]},
 		{name: "truncated path", decode: decodeRequest, b: testutil.Wire{}.Byte(17).U32(1).U32(10).Raw("/a")},
 		{name: "open without attributes", decode: decodeRequest, b: testutil.Wire{}.Byte(3).U32(1).Str("/a").U32(1)},
 		{name: "NUL in a path", decode: decodeRequest, b: testutil.Wire{}.Byte(17).U32(1).Str("/a\x00b")},
@@ -250,7 +266,12 @@ func TestDecodeRejectsWrongPacketKind(t *testing.T) {
 	}{
 		{name: "reply as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(101).U32(1).U32(0).Str("").Str("")},
 		{name: "INIT as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(1).U32(3)},
-		{name: "unknown request type", decode: decodeRequest, b: testutil.Wire{}.Byte(99).U32(1)},
+		{name: "VERSION as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(2).U32(3)},
+		{name: "HANDLE as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(102).U32(1).Str("h")},
+		{name: "DATA as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(103).U32(1).Str("d")},
+		{name: "NAME as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(104).U32(1).U32(0)},
+		{name: "ATTRS as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(105).U32(1).U32(0)},
+		{name: "EXTENDED_REPLY as a request", decode: decodeRequest, b: testutil.Wire{}.Byte(201).U32(1)},
 		{name: "request as a reply", decode: decodeReply, b: testutil.Wire{}.Byte(17).U32(1).Str("/a")},
 	}
 

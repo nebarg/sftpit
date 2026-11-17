@@ -282,10 +282,11 @@ func (p *StatVFS) appendBody(b []byte) []byte {
 }
 
 // DecodeRequest decodes a client request read by ReadPacket and returns its
-// request ID. A version 3 request or extended request that sftpit does not
-// implement returns an *UnsupportedError carrying the ID. Any other error
-// means the packet is malformed or is not a request. Write.Data shares b's
-// memory.
+// request ID. A version 3 request, extended request or packet of a type
+// sftpit has no name for, such as a request from a later protocol version,
+// returns an *UnsupportedError carrying the ID. Any other error means the
+// packet is malformed or is INIT, VERSION or a reply, which a client does
+// not send as a request. Write.Data shares b's memory.
 func DecodeRequest(b []byte) (uint32, Packet, error) {
 	d := decoder{b: b}
 	t := PacketType(d.uint8())
@@ -342,7 +343,10 @@ func DecodeRequest(b []byte) (uint32, Packet, error) {
 			}
 		}
 	default:
-		return 0, nil, fmt.Errorf("sftpwire: %v is not a request", t)
+		if _, named := typeNames[t]; named {
+			return 0, nil, fmt.Errorf("sftpwire: %v is not a request", t)
+		}
+		return 0, nil, &UnsupportedError{ID: id, Type: t}
 	}
 	if d.err != nil {
 		return 0, nil, malformed(t)

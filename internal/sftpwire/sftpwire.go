@@ -159,7 +159,8 @@ const (
 var ErrMalformed = errors.New("sftpwire: malformed packet")
 
 // UnsupportedError reports a well-formed request that sftpit does not
-// implement. A server answers it with StatusOpUnsupported.
+// implement, including one whose Type sftpit has no name for. A server
+// answers it with StatusOpUnsupported.
 type UnsupportedError struct {
 	ID   uint32
 	Type PacketType

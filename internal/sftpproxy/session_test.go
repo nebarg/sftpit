@@ -150,6 +150,16 @@ func TestProxyAnswersWithoutTheBackend(t *testing.T) {
 			want:    sftpwire.StatusReply{Code: sftpwire.StatusOpUnsupported, Message: "Operation unsupported"},
 		},
 		{
+			name:    "request of a later protocol version",
+			request: testutil.Wire{}.Byte(21).U32(9).Str("/a").U32(0),
+			want:    sftpwire.StatusReply{Code: sftpwire.StatusOpUnsupported, Message: "Operation unsupported"},
+		},
+		{
+			name:    "unassigned packet type",
+			request: testutil.Wire{}.Byte(99).U32(9),
+			want:    sftpwire.StatusReply{Code: sftpwire.StatusOpUnsupported, Message: "Operation unsupported"},
+		},
+		{
 			name:    "hardlink extension",
 			request: testutil.Wire{}.Byte(byte(sftpwire.TypeExtended)).U32(9).Str("hardlink@openssh.com").Str("/a").Str("/b"),
 			want:    sftpwire.StatusReply{Code: sftpwire.StatusOpUnsupported, Message: "Operation unsupported"},
@@ -205,8 +215,10 @@ func TestMalformedClientInputEndsSession(t *testing.T) {
 		{name: "request before INIT", skipInit: true, input: stat.Str("/a").Framed(), wantErr: "want SSH_FXP_INIT"},
 		{name: "truncated field", input: stat.U32(10).Framed(), wantErr: "malformed"},
 		{name: "NUL in a path", input: stat.Str("/a\x00").Framed(), wantErr: "malformed"},
-		{name: "unknown packet type", input: testutil.Wire{}.Byte(99).U32(1).Framed(), wantErr: "not a request"},
+		{name: "unknown packet type without an ID", input: testutil.Wire{}.Byte(99).Raw("\x00\x00\x01").Framed(), wantErr: "malformed"},
 		{name: "reply type", input: testutil.Wire{}.Byte(byte(sftpwire.TypeStatus)).U32(1).U32(0).Str("").Str("").Framed(), wantErr: "not a request"},
+		{name: "VERSION from the client", input: testutil.Wire{}.Byte(byte(sftpwire.TypeVersion)).U32(3).Framed(), wantErr: "not a request"},
+		{name: "extended reply type", input: testutil.Wire{}.Byte(byte(sftpwire.TypeExtendedReply)).U32(1).Framed(), wantErr: "not a request"},
 		{name: "packet over 256 KiB", input: testutil.Wire{}.U32(maxLength + 1), wantErr: "exceeds"},
 		{name: "end inside a packet", input: stat.Framed()[:7], thenClose: true, wantErr: io.ErrUnexpectedEOF.Error()},
 	}
