@@ -23,6 +23,9 @@ type Conn struct {
 	authenticated  time.Time
 	server         *Server
 	gate           *gate
+
+	// sessions counts the session channels open.
+	sessions atomic.Int32
 }
 
 // ID identifies the connection uniquely within its Server.
@@ -72,6 +75,21 @@ func (c *Conn) Reset() error { return c.gate.reset() }
 // already in progress is not interrupted. Callers must bound how long a
 // connection stays frozen.
 func (c *Conn) Freeze() { c.gate.freeze() }
+
+// takeSession counts a new session channel as open, or reports that
+// maxSessions are open already. The count never passes the limit, even for a
+// moment, since channels are offered to it concurrently.
+func (c *Conn) takeSession() bool {
+	for {
+		n := c.sessions.Load()
+		if n >= maxSessions {
+			return false
+		}
+		if c.sessions.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
 
 // drainTimeout bounds how long a normal close waits for the client to close
 // its end, which a client that has seen the FIN does at once.

@@ -29,6 +29,10 @@ const (
 	defaultHandshakeTimeout = 2 * time.Minute
 	minRetryDelay           = 5 * time.Millisecond
 	maxRetryDelay           = time.Second
+
+	// maxSessions is how many session channels a connection can have open
+	// at once. It matches OpenSSH's default MaxSessions.
+	maxSessions = 10
 )
 
 var (
@@ -688,6 +692,14 @@ func (s *Server) serveChannel(ctx context.Context, conn *Conn, nc ssh.NewChannel
 		}
 		return
 	}
+	if !conn.takeSession() {
+		s.logger.Info("rejecting session channel: too many open", "conn", conn.id, "max", maxSessions)
+		if err := nc.Reject(ssh.ResourceShortage, "too many sessions open on this connection"); err != nil {
+			s.logger.Debug("rejecting channel failed", "conn", conn.id, "type", nc.ChannelType(), "err", err)
+		}
+		return
+	}
+	defer conn.sessions.Add(-1)
 	channel, requests, err := nc.Accept()
 	if err != nil {
 		s.logger.Info("accepting session channel failed", "conn", conn.id, "err", err)
