@@ -61,7 +61,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := 1
-	hostKeys, err = sshfront.LoadOrCreateHostKeys(dir)
+	hostKeys, err = sshfront.LoadOrCreateHostKeys(dir, false)
 	if err == nil {
 		_, clientKey, err = ed25519.GenerateKey(rand.Reader)
 	}

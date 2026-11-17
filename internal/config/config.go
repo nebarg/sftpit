@@ -88,6 +88,10 @@ type Config struct {
 	// client.
 	ReplyOrder sftpproxy.ReplyOrder
 
+	// LegacyAlgorithms reports whether the server also offers the older
+	// algorithms that old clients need.
+	LegacyAlgorithms bool
+
 	// SeedDir is the absolute path of the directory copied into the
 	// workspace at startup, or "" for an empty workspace.
 	SeedDir string
@@ -140,6 +144,10 @@ type Options struct {
 	// when non-empty.
 	SFTPListen string
 	HTTPListen string
+
+	// LegacyAlgorithms turns on the older algorithms when true, whatever
+	// the configuration says. It cannot turn them off.
+	LegacyAlgorithms bool
 
 	// ControlHosts are host names the control API answers to besides
 	// localhost and loopback addresses.
@@ -212,6 +220,8 @@ type serverConfig struct {
 	HTTPListen string `yaml:"http_listen"`
 	HostKey    string `yaml:"host_key"`
 	ReplyOrder string `yaml:"reply_order"`
+
+	LegacyAlgorithms bool `yaml:"legacy_algorithms,omitempty"`
 }
 
 // replyOrders are the reply orders a configuration names.
@@ -313,6 +323,8 @@ func read(opts Options) (*reading, error) {
 		Profile:    opts.Profile,
 		SFTPListen: cmp.Or(opts.SFTPListen, f.Server.SFTPListen, sftpListen),
 		HTTPListen: cmp.Or(opts.HTTPListen, f.Server.HTTPListen, httpListen),
+
+		LegacyAlgorithms: opts.LegacyAlgorithms || f.Server.LegacyAlgorithms,
 	}
 	warnings, err := checkListens(opts.Profile, cfg.SFTPListen, cfg.HTTPListen)
 	if err != nil {

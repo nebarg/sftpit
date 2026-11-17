@@ -50,6 +50,9 @@ Flags:
                        :8122 in the container profile)
   --control-host NAME  also answer control API requests addressed to NAME,
                        such as a compose service's name; may be repeated
+  --legacy-algorithms  also offer older key exchanges, ciphers, MACs and the
+                       SHA-1 RSA host key signature, for old clients that
+                       cannot connect otherwise
   --seed-dir DIR       start every run with a copy of the files under DIR,
                        as they are at startup
   --data-dir DIR       keep the workspace in DIR, with its host keys and its
@@ -103,6 +106,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		opts.ControlHosts = append(opts.ControlHosts, name)
 		return nil
 	})
+	flags.BoolVar(&opts.LegacyAlgorithms, "legacy-algorithms", false, "")
 	flags.StringVar(&opts.SeedDir, "seed-dir", "", "")
 	flags.StringVar(&opts.DataDir, "data-dir", "", "")
 	flags.StringVar(&opts.Scenario, "scenario", "", "")
@@ -201,7 +205,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 		return err
 	}
 	manager, err := runs.Start(workspace, runs.Options{
-		Server:     sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, Logger: logger},
+		Server:     sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, LegacyAlgorithms: cfg.LegacyAlgorithms, Logger: logger},
 		SeedDir:    cfg.SeedDir,
 		Folders:    cfg.Folders,
 		Limits:     cfg.Limits,
@@ -275,12 +279,12 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 // configured directory or the workspace, and created there if missing.
 func openHostKeys(cfg *config.Config, workspace *runs.Workspace) ([]ssh.Signer, string, error) {
 	if cfg.MountedHostKeyDir != "" {
-		keys, err := sshfront.LoadHostKeys(cfg.MountedHostKeyDir)
+		keys, err := sshfront.LoadHostKeys(cfg.MountedHostKeyDir, cfg.LegacyAlgorithms)
 		if err != nil || len(keys) > 0 {
 			return keys, cfg.MountedHostKeyDir, err
 		}
 	}
-	keys, err := sshfront.LoadOrCreateHostKeys(cmp.Or(cfg.HostKeyDir, workspace.IdentityDir()))
+	keys, err := sshfront.LoadOrCreateHostKeys(cmp.Or(cfg.HostKeyDir, workspace.IdentityDir()), cfg.LegacyAlgorithms)
 	return keys, cfg.HostKeyDir, err
 }
 
@@ -361,6 +365,9 @@ func printBanner(w io.Writer, addr, apiAddr string, workspace *runs.Workspace, r
 	fmt.Fprintf(w, "  run: %s\n", run.ID)
 	if cfg.Scenario != "" {
 		fmt.Fprintf(w, "  scenario on: %s\n", cfg.Scenario)
+	}
+	if cfg.LegacyAlgorithms {
+		fmt.Fprintln(w, "  legacy algorithms: on")
 	}
 	if cfg.SeedDir != "" {
 		fmt.Fprintf(w, "  seeded from: %s\n", cfg.SeedDir)

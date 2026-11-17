@@ -27,7 +27,7 @@ func Explain(opts Options) ([]byte, error) {
 		SchemaVersion: schemaVersion,
 		EnvFile:       r.envFiles,
 		ScenariosDir:  cfg.Scenarios.Dir(),
-		Server:        serverConfig{SFTPListen: cfg.SFTPListen, HTTPListen: cfg.HTTPListen, HostKey: cmp.Or(cfg.HostKeyDir, hostKeyWorkspace), ReplyOrder: cfg.ReplyOrder.String()},
+		Server:        serverConfig{SFTPListen: cfg.SFTPListen, HTTPListen: cfg.HTTPListen, HostKey: cmp.Or(cfg.HostKeyDir, hostKeyWorkspace), ReplyOrder: cfg.ReplyOrder.String(), LegacyAlgorithms: cfg.LegacyAlgorithms},
 		Storage: storageConfig{
 			DataDir:       cfg.DataDir,
 			SeedDir:       cfg.SeedDir,

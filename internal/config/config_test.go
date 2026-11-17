@@ -446,3 +446,36 @@ func TestLoadReadsTheReplyOrder(t *testing.T) {
 		t.Errorf("Load of an unknown reply order = %v, want it refused", err)
 	}
 }
+
+func TestLoadReadsTheLegacyAlgorithmsSetting(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "sftpit.yaml")
+	tests := []struct {
+		name    string
+		setting string
+		flag    bool
+		want    bool
+	}{
+		{"unset", "", false, false},
+		{"configured on", "server:\n  legacy_algorithms: true\n", false, true},
+		{"configured off", "server:\n  legacy_algorithms: false\n", false, false},
+		{"flag", "", true, true},
+		{"flag over configured off", "server:\n  legacy_algorithms: false\n", true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.WriteFile(t, config, "schema_version: 1\n"+tt.setting)
+			cfg, err := Load(Options{ConfigFile: config, LegacyAlgorithms: tt.flag, LookupEnv: noEnv})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.LegacyAlgorithms != tt.want {
+				t.Errorf("LegacyAlgorithms = %v, want %v", cfg.LegacyAlgorithms, tt.want)
+			}
+		})
+	}
+
+	testutil.WriteFile(t, config, "schema_version: 1\nserver:\n  legacy_algorithms: maybe\n")
+	if _, err := Load(Options{ConfigFile: config, LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), "line 3: cannot unmarshal !!str `maybe` into bool") {
+		t.Errorf("Load of a legacy_algorithms that is not a boolean = %v, want it refused", err)
+	}
+}

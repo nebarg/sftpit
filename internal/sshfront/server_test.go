@@ -305,6 +305,7 @@ func TestHostKeyAlgorithms(t *testing.T) {
 		wantOK    bool
 	}{
 		{algorithm: ssh.KeyAlgoED25519, wantOK: true},
+		{algorithm: ssh.KeyAlgoECDSA256, wantOK: true},
 		{algorithm: ssh.KeyAlgoRSASHA512, wantOK: true},
 		{algorithm: ssh.KeyAlgoRSASHA256, wantOK: true},
 		{algorithm: ssh.KeyAlgoRSA},

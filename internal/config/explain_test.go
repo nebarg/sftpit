@@ -56,7 +56,7 @@ func writeFullConfig(t *testing.T) Options {
 	config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), `schema_version: 1
 env_file: .env
 scenarios_dir: ./saved
-server: {sftp_listen: "127.0.0.1:2200", http_listen: "127.0.0.1:8200", host_key: ./hostkeys, reply_order: completion}
+server: {sftp_listen: "127.0.0.1:2200", http_listen: "127.0.0.1:8200", host_key: ./hostkeys, reply_order: completion, legacy_algorithms: true}
 storage: {data_dir: ./data, seed_dir: ./seed, max_files: 500}
 users:
   - {name: test, password_env: P}
@@ -78,6 +78,18 @@ scenarios:
       - {steps: [authenticate], do: drop, abrupt: true, only: 2}
 `)
 	return Options{ConfigFile: config, LookupEnv: fakeEnv{"P": "first-secret"}.lookup}
+}
+
+func TestExplainMentionsLegacyAlgorithmsOnlyWhenTheyAreOn(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		explained, err := Explain(Options{LegacyAlgorithms: on, LookupEnv: noEnv})
+		if err != nil {
+			t.Fatalf("Explain: %v", err)
+		}
+		if got := strings.Contains(string(explained), "legacy_algorithms: true\n"); got != on {
+			t.Errorf("with legacy algorithms %v, the explained configuration mentions them = %v:\n%s", on, got, explained)
+		}
+	}
 }
 
 func TestExplainFillsInEachFaultsPresetAndDefaults(t *testing.T) {

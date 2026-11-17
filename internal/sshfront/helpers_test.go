@@ -27,7 +27,13 @@ const (
 	listeningAgain = "INFO listening again after an outage"
 )
 
-var hostKeys []ssh.Signer
+var (
+	hostKeys []ssh.Signer
+
+	// legacyHostKeys are hostKeys with an RSA key that also signs with
+	// SHA-1 ssh-rsa.
+	legacyHostKeys []ssh.Signer
+)
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "sshfront-hostkeys-")
@@ -36,7 +42,10 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := 1
-	hostKeys, err = sshfront.LoadOrCreateHostKeys(dir)
+	hostKeys, err = sshfront.LoadOrCreateHostKeys(dir, false)
+	if err == nil {
+		legacyHostKeys, err = sshfront.LoadOrCreateHostKeys(dir, true)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	} else {
@@ -46,12 +55,18 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// newServer returns a server with the test host keys. Users default to the
+// newServer returns a server with the test host keys, or those that sign
+// with SHA-1 as well if cfg.LegacyAlgorithms is set. Users default to the
 // test user, the handler to inMemorySFTP, and the logger to one that
 // discards.
 func newServer(t *testing.T, cfg sshfront.Config) *sshfront.Server {
 	t.Helper()
-	cfg.HostKeys = hostKeys
+	if cfg.HostKeys == nil {
+		cfg.HostKeys = hostKeys
+		if cfg.LegacyAlgorithms {
+			cfg.HostKeys = legacyHostKeys
+		}
+	}
 	if cfg.Users == nil {
 		cfg.Users = []sshfront.User{{Name: "test", Password: testPassword}}
 	}
@@ -101,6 +116,19 @@ func dial(addr, user string, auth ssh.AuthMethod) (*ssh.Client, error) {
 		HostKeyCallback: trustHostKeys,
 		Timeout:         waitTimeout,
 	})
+}
+
+// dialWith logs in as the test user with the password, after configure has
+// changed the client's settings.
+func dialWith(addr string, configure func(*ssh.ClientConfig)) (*ssh.Client, error) {
+	cfg := &ssh.ClientConfig{
+		User:            "test",
+		Auth:            []ssh.AuthMethod{ssh.Password(testPassword)},
+		HostKeyCallback: trustHostKeys,
+		Timeout:         waitTimeout,
+	}
+	configure(cfg)
+	return ssh.Dial("tcp", addr, cfg)
 }
 
 func mustDial(t *testing.T, addr, user string, auth ssh.AuthMethod) *ssh.Client {

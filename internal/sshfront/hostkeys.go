@@ -2,7 +2,9 @@ package sshfront
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/pem"
@@ -17,15 +19,18 @@ import (
 
 const (
 	ed25519HostKeyFile = "ssh_host_ed25519_key"
+	ecdsaHostKeyFile   = "ssh_host_ecdsa_key"
 	rsaHostKeyFile     = "ssh_host_rsa_key"
 	rsaHostKeyBits     = 3072
 )
 
-// LoadOrCreateHostKeys returns an Ed25519 and an RSA host key stored in dir,
-// generating and saving any that are missing so the server keeps the same
-// identity across restarts. Keys are stored in OpenSSH format with mode 0600.
-// The RSA key signs only with rsa-sha2-512 and rsa-sha2-256, never SHA-1.
-func LoadOrCreateHostKeys(dir string) ([]ssh.Signer, error) {
+// LoadOrCreateHostKeys returns an Ed25519, an ECDSA (P-256) and an RSA host
+// key stored in dir, in that order, generating and saving any that are
+// missing so the server keeps the same identity across restarts. Keys are
+// stored in OpenSSH format with mode 0600. The RSA key signs with
+// rsa-sha2-512 and rsa-sha2-256, and also with SHA-1 ssh-rsa, last, if
+// legacy is set.
+func LoadOrCreateHostKeys(dir string, legacy bool) ([]ssh.Signer, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("sshfront: create host key directory: %w", err)
 	}
@@ -34,27 +39,33 @@ func LoadOrCreateHostKeys(dir string) ([]ssh.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
+	ecdsaSigner, err := loadOrCreateHostKey(filepath.Join(dir, ecdsaHostKeyFile), ssh.KeyAlgoECDSA256, generateECDSAKey)
+	if err != nil {
+		return nil, err
+	}
 	rsaSigner, err := loadOrCreateHostKey(filepath.Join(dir, rsaHostKeyFile), ssh.KeyAlgoRSA, generateRSAKey)
 	if err != nil {
 		return nil, err
 	}
 
-	rsaSHA2Signer, err := restrictRSASigner(rsaSigner)
+	restrictedRSASigner, err := restrictRSASigner(rsaSigner, legacy)
 	if err != nil {
 		return nil, err
 	}
-	return []ssh.Signer{ed25519Signer, rsaSHA2Signer}, nil
+	return []ssh.Signer{ed25519Signer, ecdsaSigner, restrictedRSASigner}, nil
 }
 
-// LoadHostKeys returns the Ed25519 and RSA host keys that are saved in dir,
-// in that order, and none for a file that is not there. It never creates or
-// changes anything, so dir can be a read-only mount. A key that cannot be
-// read or parsed, or is of the wrong type for its file, is an error. The
-// RSA key signs only with rsa-sha2-512 and rsa-sha2-256, never SHA-1.
-func LoadHostKeys(dir string) ([]ssh.Signer, error) {
+// LoadHostKeys returns the Ed25519, ECDSA (P-256) and RSA host keys that are
+// saved in dir, in that order, and none for a file that is not there. It
+// never creates or changes anything, so dir can be a read-only mount. A key
+// that cannot be read or parsed, or is of the wrong type for its file, is an
+// error. The RSA key signs with rsa-sha2-512 and rsa-sha2-256, and also with
+// SHA-1 ssh-rsa, last, if legacy is set.
+func LoadHostKeys(dir string, legacy bool) ([]ssh.Signer, error) {
 	var signers []ssh.Signer
 	for _, file := range []struct{ name, keyType string }{
 		{ed25519HostKeyFile, ssh.KeyAlgoED25519},
+		{ecdsaHostKeyFile, ssh.KeyAlgoECDSA256},
 		{rsaHostKeyFile, ssh.KeyAlgoRSA},
 	} {
 		path := filepath.Join(dir, file.name)
@@ -73,7 +84,7 @@ func LoadHostKeys(dir string) ([]ssh.Signer, error) {
 			return nil, err
 		}
 		if file.keyType == ssh.KeyAlgoRSA {
-			if signer, err = restrictRSASigner(signer); err != nil {
+			if signer, err = restrictRSASigner(signer, legacy); err != nil {
 				return nil, err
 			}
 		}
@@ -82,12 +93,16 @@ func LoadHostKeys(dir string) ([]ssh.Signer, error) {
 	return signers, nil
 }
 
-func restrictRSASigner(signer ssh.Signer) (ssh.Signer, error) {
+func restrictRSASigner(signer ssh.Signer, legacy bool) (ssh.Signer, error) {
 	algorithmSigner, ok := signer.(ssh.AlgorithmSigner)
 	if !ok {
 		return nil, errors.New("sshfront: RSA host key cannot choose signature algorithms")
 	}
-	restricted, err := ssh.NewSignerWithAlgorithms(algorithmSigner, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256})
+	algorithms := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	if legacy {
+		algorithms = append(algorithms, ssh.KeyAlgoRSA)
+	}
+	restricted, err := ssh.NewSignerWithAlgorithms(algorithmSigner, algorithms)
 	if err != nil {
 		return nil, fmt.Errorf("sshfront: restrict RSA host key algorithms: %w", err)
 	}
@@ -141,6 +156,10 @@ func createHostKeyFile(path string, generate func() (crypto.PrivateKey, error)) 
 func generateEd25519Key() (crypto.PrivateKey, error) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	return key, err
+}
+
+func generateECDSAKey() (crypto.PrivateKey, error) {
+	return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 }
 
 func generateRSAKey() (crypto.PrivateKey, error) {

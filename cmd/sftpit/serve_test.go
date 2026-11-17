@@ -132,7 +132,7 @@ users:
 
 	second := startServe(t, "--config", config)
 	second.stop(t)
-	if a, b := fingerprints(first.stdout.String()), fingerprints(second.stdout.String()); strings.Count(a, "SHA256:") != 2 || a != b {
+	if a, b := fingerprints(first.stdout.String()), fingerprints(second.stdout.String()); strings.Count(a, "SHA256:") != 3 || a != b {
 		t.Errorf("host keys changed between runs: %v then %v", a, b)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "hostkeys", "ssh_host_ed25519_key")); err != nil {
@@ -189,11 +189,46 @@ func TestServeKeepsTheUsersHostKeysWithoutASetting(t *testing.T) {
 	if out := first.stdout.String(); !strings.Contains(out, "host keys, from "+keyDir+":") {
 		t.Errorf("banner does not say the host keys come from %s:\n%s", keyDir, out)
 	}
-	if a, b := fingerprints(first.stdout.String()), fingerprints(second.stdout.String()); strings.Count(a, "SHA256:") != 2 || a != b {
+	if a, b := fingerprints(first.stdout.String()), fingerprints(second.stdout.String()); strings.Count(a, "SHA256:") != 3 || a != b {
 		t.Errorf("host keys changed between starts: %v then %v", a, b)
 	}
 	if _, err := os.Stat(filepath.Join(keyDir, "ssh_host_ed25519_key")); err != nil {
 		t.Errorf("host key not kept in the user's directory: %v", err)
+	}
+}
+
+func TestServeOffersLegacyAlgorithmsOnlyWhenAsked(t *testing.T) {
+	configured := testutil.WriteFile(t, filepath.Join(t.TempDir(), "sftpit.yaml"), "schema_version: 1\nserver:\n  legacy_algorithms: true\n")
+	tests := []struct {
+		name string
+		args []string
+		on   bool
+	}{
+		{"by default", nil, false},
+		{"by flag", []string{"--legacy-algorithms"}, true},
+		{"by configuration", []string{"--config", configured}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := startServe(t, tt.args...)
+			if got := strings.Contains(s.stdout.String(), "  legacy algorithms: on\n"); got != tt.on {
+				t.Errorf("banner shows legacy algorithms on = %v, want %v:\n%s", got, tt.on, s.stdout.String())
+			}
+			client, err := ssh.Dial("tcp", s.addr, &ssh.ClientConfig{
+				User:              "test",
+				Auth:              []ssh.AuthMethod{ssh.Password("test")},
+				HostKeyCallback:   ssh.InsecureIgnoreHostKey(),
+				HostKeyAlgorithms: []string{ssh.KeyAlgoRSA},
+				Config:            ssh.Config{KeyExchanges: []string{ssh.InsecureKeyExchangeDH1SHA1}},
+				Timeout:           startTimeout,
+			})
+			if err == nil {
+				client.Close()
+			}
+			if gotOK := err == nil; gotOK != tt.on {
+				t.Errorf("login offering only SHA-1 RSA and diffie-hellman-group1-sha1: error = %v, want success %v", err, tt.on)
+			}
+		})
 	}
 }
 
@@ -223,8 +258,8 @@ func TestServeFallsBackWhenNoHostKeyIsMounted(t *testing.T) {
 	withMountedHostKeyDir(t, t.TempDir())
 	s := startServe(t, "--profile", "container")
 	s.stop(t)
-	if out := s.stdout.String(); !strings.Contains(out, "host keys, new at every start:") || strings.Count(out, "SHA256:") != 2 {
-		t.Errorf("banner should list new keys of both types:\n%s", out)
+	if out := s.stdout.String(); !strings.Contains(out, "host keys, new at every start:") || strings.Count(out, "SHA256:") != 3 {
+		t.Errorf("banner should list new keys of all three types:\n%s", out)
 	}
 }
 
@@ -248,7 +283,7 @@ func TestServePrefersAConfiguredHostKeyToMountedOnes(t *testing.T) {
 
 	s := startServe(t, "--profile", "container", "--config", config)
 	s.stop(t)
-	if out := s.stdout.String(); !strings.Contains(out, "host keys, from "+filepath.Join(dir, "hostkeys")+":") || strings.Count(out, "SHA256:") != 2 {
+	if out := s.stdout.String(); !strings.Contains(out, "host keys, from "+filepath.Join(dir, "hostkeys")+":") || strings.Count(out, "SHA256:") != 3 {
 		t.Errorf("banner should list the configured directory's keys:\n%s", out)
 	}
 }
@@ -260,7 +295,7 @@ func TestServeIgnoresMountedHostKeysInTheLoopbackProfile(t *testing.T) {
 
 	s := startServe(t)
 	s.stop(t)
-	if out := s.stdout.String(); strings.Contains(out, mounted) || strings.Count(out, "SHA256:") != 2 {
+	if out := s.stdout.String(); strings.Contains(out, mounted) || strings.Count(out, "SHA256:") != 3 {
 		t.Errorf("banner should not use the mounted directory:\n%s", out)
 	}
 }
@@ -946,6 +981,7 @@ func TestServeRejectsInvalidSettings(t *testing.T) {
 		{"missing config", []string{"--config", "missing.yaml"}, "missing.yaml"},
 		{"missing secret", []string{"--config", missingSecret}, "SFTPIT_SERVE_TEST_UNSET is not set"},
 		{"undefined scenario", []string{"--scenario", "upload-recovery"}, `unknown scenario "upload-recovery"; the scenarios are unreliable-heavy, unreliable-light, unreliable-moderate`},
+		{"unknown legacy algorithms value", []string{"--legacy-algorithms=maybe"}, `invalid boolean value "maybe" for -legacy-algorithms`},
 		{"unknown log level", []string{"--log-level", "loud"}, `invalid value "loud" for flag -log-level: log level "loud" is not debug, info, warn or error`},
 	}
 	for _, tt := range tests {

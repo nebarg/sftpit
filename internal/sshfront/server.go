@@ -14,6 +14,7 @@ import (
 	"net"
 	"path"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,6 +99,12 @@ type Config struct {
 
 	// Hooks are called during each connection's handshake.
 	Hooks Hooks
+
+	// LegacyAlgorithms adds the key exchanges, ciphers and MACs that
+	// golang.org/x/crypto/ssh marks as insecure to those offered, after
+	// the others, for clients too old to negotiate anything else. A host
+	// key that signs with SHA-1 ssh-rsa has to be loaded with legacy set.
+	LegacyAlgorithms bool
 
 	// HandshakeTimeout bounds the SSH handshake and authentication.
 	// Zero means 2 minutes, matching OpenSSH's default LoginGraceTime.
@@ -185,10 +192,35 @@ func New(cfg Config) (*Server, error) {
 	if anyUser(users, func(u User) bool { return len(u.AuthorizedKeys) > 0 }) {
 		s.sshConfig.PublicKeyCallback = s.checkPublicKey
 	}
+	if cfg.LegacyAlgorithms {
+		s.sshConfig.Config = withLegacyAlgorithms()
+	}
 	for _, key := range cfg.HostKeys {
 		s.sshConfig.AddHostKey(key)
 	}
 	return s, nil
+}
+
+// withLegacyAlgorithms returns the key exchanges, ciphers and MACs offered
+// by default, followed by the insecure ones the default leaves out.
+func withLegacyAlgorithms() ssh.Config {
+	var offered ssh.Config
+	offered.SetDefaults()
+	insecure := ssh.InsecureAlgorithms()
+	return ssh.Config{
+		KeyExchanges: appendMissing(offered.KeyExchanges, insecure.KeyExchanges),
+		Ciphers:      appendMissing(offered.Ciphers, insecure.Ciphers),
+		MACs:         appendMissing(offered.MACs, insecure.MACs),
+	}
+}
+
+func appendMissing(list, extra []string) []string {
+	for _, item := range extra {
+		if !slices.Contains(list, item) {
+			list = append(list, item)
+		}
+	}
+	return list
 }
 
 func indexUsers(users []User) (map[string]User, error) {

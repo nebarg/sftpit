@@ -50,7 +50,7 @@ func TestServeWritesAReadyFileWhileItRuns(t *testing.T) {
 	for _, m := range hostKeyLine.FindAllStringSubmatch(s.stdout.String(), -1) {
 		banner = append(banner, m[1])
 	}
-	if len(listed) != 2 || !slices.Equal(listed, banner) {
+	if len(listed) != 3 || !slices.Equal(listed, banner) {
 		t.Errorf("the ready file lists the host keys %q, want those in the banner, %q", listed, banner)
 	}
 	switch info, err := os.Stat(path); {

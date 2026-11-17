@@ -1,6 +1,10 @@
 package sshfront_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,14 +21,14 @@ import (
 func TestLoadOrCreateHostKeysCreatesThenReloads(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "identity")
 
-	created, err := sshfront.LoadOrCreateHostKeys(dir)
+	created, err := sshfront.LoadOrCreateHostKeys(dir, false)
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
-	if got := keyTypes(created); !slices.Equal(got, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSA}) {
-		t.Fatalf("key types = %v, want ed25519 then RSA", got)
+	if got := keyTypes(created); !slices.Equal(got, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoRSA}) {
+		t.Fatalf("key types = %v, want ed25519, ECDSA then RSA", got)
 	}
-	for _, name := range []string{"ssh_host_ed25519_key", "ssh_host_rsa_key"} {
+	for _, name := range []string{"ssh_host_ed25519_key", "ssh_host_ecdsa_key", "ssh_host_rsa_key"} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("stat %s: %v", name, err)
@@ -34,7 +38,7 @@ func TestLoadOrCreateHostKeysCreatesThenReloads(t *testing.T) {
 		}
 	}
 
-	rsaSigner, ok := created[1].(ssh.MultiAlgorithmSigner)
+	rsaSigner, ok := created[2].(ssh.MultiAlgorithmSigner)
 	if !ok {
 		t.Fatal("RSA host key does not restrict its signature algorithms")
 	}
@@ -42,12 +46,36 @@ func TestLoadOrCreateHostKeysCreatesThenReloads(t *testing.T) {
 		t.Errorf("RSA signature algorithms = %v, want rsa-sha2-512 and rsa-sha2-256 only", got)
 	}
 
-	reloaded, err := sshfront.LoadOrCreateHostKeys(dir)
+	reloaded, err := sshfront.LoadOrCreateHostKeys(dir, false)
 	if err != nil {
 		t.Fatalf("second call: %v", err)
 	}
 	if got, want := fingerprints(reloaded), fingerprints(created); !slices.Equal(got, want) {
 		t.Errorf("reloaded fingerprints %v, want the saved %v", got, want)
+	}
+}
+
+func TestLegacyHostKeysAlsoSignWithSHA1(t *testing.T) {
+	want := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	saved := savedHostKeys(t)
+	loaders := map[string]func() ([]ssh.Signer, error){
+		"LoadOrCreateHostKeys": func() ([]ssh.Signer, error) { return sshfront.LoadOrCreateHostKeys(saved, true) },
+		"LoadHostKeys":         func() ([]ssh.Signer, error) { return sshfront.LoadHostKeys(saved, true) },
+	}
+	for name, load := range loaders {
+		t.Run(name, func(t *testing.T) {
+			signers, err := load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rsaSigner, ok := signers[len(signers)-1].(ssh.MultiAlgorithmSigner)
+			if !ok {
+				t.Fatal("RSA host key does not restrict its signature algorithms")
+			}
+			if got := rsaSigner.Algorithms(); !slices.Equal(got, want) {
+				t.Errorf("RSA signature algorithms = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -60,7 +88,7 @@ func TestLoadOrCreateHostKeysAgreesWhenCreatingAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range starts {
 		wg.Go(func() {
-			signers, err := sshfront.LoadOrCreateHostKeys(dir)
+			signers, err := sshfront.LoadOrCreateHostKeys(dir, false)
 			if err != nil {
 				t.Errorf("start %d: %v", i, err)
 				return
@@ -69,7 +97,7 @@ func TestLoadOrCreateHostKeysAgreesWhenCreatingAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	saved, err := sshfront.LoadOrCreateHostKeys(dir)
+	saved, err := sshfront.LoadOrCreateHostKeys(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +110,7 @@ func TestLoadOrCreateHostKeysAgreesWhenCreatingAtOnce(t *testing.T) {
 
 func TestLoadOrCreateHostKeysRejectsBadFiles(t *testing.T) {
 	validDir := t.TempDir()
-	if _, err := sshfront.LoadOrCreateHostKeys(validDir); err != nil {
+	if _, err := sshfront.LoadOrCreateHostKeys(validDir, false); err != nil {
 		t.Fatalf("create valid keys: %v", err)
 	}
 	rsaPEM, err := os.ReadFile(filepath.Join(validDir, "ssh_host_rsa_key"))
@@ -104,7 +132,7 @@ func TestLoadOrCreateHostKeysRejectsBadFiles(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "ssh_host_ed25519_key"), tt.contents, 0o600); err != nil {
 				t.Fatalf("write key file: %v", err)
 			}
-			_, err := sshfront.LoadOrCreateHostKeys(dir)
+			_, err := sshfront.LoadOrCreateHostKeys(dir, false)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
 			}
@@ -117,7 +145,7 @@ func TestLoadOrCreateHostKeysRejectsBadFiles(t *testing.T) {
 func savedHostKeys(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if _, err := sshfront.LoadOrCreateHostKeys(dir); err != nil {
+	if _, err := sshfront.LoadOrCreateHostKeys(dir, false); err != nil {
 		t.Fatalf("create host keys: %v", err)
 	}
 	return dir
@@ -136,7 +164,7 @@ func copyHostKey(t *testing.T, from, to, name string) {
 
 func TestLoadHostKeysServesOnlyTheKeysThatArePresent(t *testing.T) {
 	saved := savedHostKeys(t)
-	all, err := sshfront.LoadHostKeys(saved)
+	all, err := sshfront.LoadHostKeys(saved, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +177,9 @@ func TestLoadHostKeysServesOnlyTheKeysThatArePresent(t *testing.T) {
 		files []string
 		want  []string
 	}{
-		{"both", []string{"ssh_host_ed25519_key", "ssh_host_rsa_key"}, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSA}},
+		{"all", []string{"ssh_host_ed25519_key", "ssh_host_ecdsa_key", "ssh_host_rsa_key"}, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoRSA}},
 		{"Ed25519 only", []string{"ssh_host_ed25519_key"}, []string{ssh.KeyAlgoED25519}},
+		{"ECDSA only", []string{"ssh_host_ecdsa_key"}, []string{ssh.KeyAlgoECDSA256}},
 		{"RSA only", []string{"ssh_host_rsa_key"}, []string{ssh.KeyAlgoRSA}},
 		{"neither", nil, []string{}},
 	}
@@ -160,7 +189,7 @@ func TestLoadHostKeysServesOnlyTheKeysThatArePresent(t *testing.T) {
 			for _, name := range tt.files {
 				copyHostKey(t, saved, dir, name)
 			}
-			signers, err := sshfront.LoadHostKeys(dir)
+			signers, err := sshfront.LoadHostKeys(dir, false)
 			if err != nil {
 				t.Fatalf("LoadHostKeys: %v", err)
 			}
@@ -197,7 +226,7 @@ func TestLoadHostKeysServesOnlyTheKeysThatArePresent(t *testing.T) {
 }
 
 func TestLoadHostKeysWithoutTheDirectoryServesNone(t *testing.T) {
-	signers, err := sshfront.LoadHostKeys(filepath.Join(t.TempDir(), "missing"))
+	signers, err := sshfront.LoadHostKeys(filepath.Join(t.TempDir(), "missing"), false)
 	if err != nil || len(signers) != 0 {
 		t.Fatalf("LoadHostKeys = %v, %v; want no keys and no error", keyTypes(signers), err)
 	}
@@ -216,6 +245,8 @@ func TestLoadHostKeysRejectsBadFilesNamingThem(t *testing.T) {
 	}{
 		{"corrupt key", "ssh_host_ed25519_key", []byte("not a key"), "sshfront: parse host key %s: "},
 		{"wrong key type", "ssh_host_ed25519_key", rsaPEM, "sshfront: host key %s is ssh-rsa, want ssh-ed25519"},
+		{"RSA key as ECDSA", "ssh_host_ecdsa_key", rsaPEM, "sshfront: host key %s is ssh-rsa, want ecdsa-sha2-nistp256"},
+		{"P-384 key as ECDSA", "ssh_host_ecdsa_key", ecdsaP384PEM(t), "sshfront: host key %s is ecdsa-sha2-nistp384, want ecdsa-sha2-nistp256"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -224,7 +255,7 @@ func TestLoadHostKeysRejectsBadFilesNamingThem(t *testing.T) {
 			if err := os.WriteFile(path, tt.contents, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := sshfront.LoadHostKeys(dir)
+			_, err := sshfront.LoadHostKeys(dir, false)
 			if want := fmt.Sprintf(tt.wantErr, path); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("error = %v, want it to contain %q", err, want)
 			}
@@ -234,6 +265,19 @@ func TestLoadHostKeysRejectsBadFilesNamingThem(t *testing.T) {
 			}
 		})
 	}
+}
+
+func ecdsaP384PEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(block)
 }
 
 func TestLoadHostKeysExplainsAnUnreadableKey(t *testing.T) {
@@ -246,7 +290,7 @@ func TestLoadHostKeysExplainsAnUnreadableKey(t *testing.T) {
 	if err := os.Chmod(path, 0); err != nil {
 		t.Fatal(err)
 	}
-	_, err := sshfront.LoadHostKeys(dir)
+	_, err := sshfront.LoadHostKeys(dir, false)
 	want := "sshfront: host key " + path + ": permission denied; the user running sftpit must be able to read it"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)

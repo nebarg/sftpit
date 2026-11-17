@@ -261,6 +261,7 @@ By default sftpit serves SFTP on `127.0.0.1:2122` and the dashboard and API on `
 | Flag | Effect |
 |---|---|
 | `--sftp-listen ADDR`, `--http-listen ADDR` | Listen elsewhere. Addresses must be loopback, such as `127.0.0.1:2200`, except in a container. Port `0` picks a free port. |
+| `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise. Off by default. |
 | `--seed-dir DIR` | Start with a copy of the files in `DIR`. |
 | `--data-dir DIR` | Keep the workspace in `DIR` after sftpit stops. |
 | `--config FILE` | Read users and settings from a configuration file. |
@@ -307,9 +308,9 @@ Files are stored in `fs/` under the names clients give them, so files added ther
 <details>
 <summary><b>Host keys</b></summary>
 
-sftpit keeps its host keys in `sftpit/hostkeys` in your user config folder (`~/Library/Application Support` on macOS, `~/.config` on Linux), so clients see the same fingerprints every time it starts. A workspace kept with `--data-dir` has keys of its own, and `host_key` in the configuration names another folder, such as one committed with a project. An Ed25519 and an RSA key are created on first use.
+sftpit keeps its host keys in `sftpit/hostkeys` in your user config folder (`~/Library/Application Support` on macOS, `~/.config` on Linux), so clients see the same fingerprints every time it starts. A workspace kept with `--data-dir` has keys of its own, and `host_key` in the configuration names another folder, such as one committed with a project. An Ed25519, an ECDSA (P-256) and an RSA key are created on first use, and a folder that has only the older two gains the ECDSA key at the next start.
 
-In the container profile, when the configuration does not set `host_key`, sftpit serves the keys it finds at `/etc/ssh/ssh_host_ed25519_key` and `/etc/ssh/ssh_host_rsa_key` instead, as the `atmoz/sftp` image does. It serves only the ones present and never writes to `/etc/ssh`. If neither is present, the keys are chosen as described above.
+In the container profile, when the configuration does not set `host_key`, sftpit serves the keys it finds at `/etc/ssh/ssh_host_ed25519_key`, `/etc/ssh/ssh_host_ecdsa_key` and `/etc/ssh/ssh_host_rsa_key` instead, as the `atmoz/sftp` image does. It serves only the ones present and never writes to `/etc/ssh`. If none is present, the keys are chosen as described above.
 
 </details>
 
@@ -342,7 +343,7 @@ Add the service to the project's `docker-compose.yml`, as [`examples/compose`](e
 - A setup written for the `atmoz/sftp` image can keep its `command`, such as `command: foo:pass:1001:100:upload`, and its `SFTP_USERS` variable, since sftpit reads [users on the command line](#running-sftpit) and `SFTP_USERS` in the same form.
 - Public keys mounted as `/home/<name>/.ssh/keys/*.pub` are the login keys of a user given in that form, and the password may be left empty. A file that cannot be read or parsed, or that has key options such as `from=`, stops sftpit from starting.
 - To run another command in the image, such as `version`, override the entrypoint: `docker run --rm --entrypoint /usr/local/bin/sftpit sftpit:local version`.
-- Host keys mounted at `/etc/ssh/ssh_host_ed25519_key` and `/etc/ssh/ssh_host_rsa_key`, as for the `atmoz/sftp` image, are used when present. Only the ones present are served, and the key files must be readable by the user the container runs as. A key that cannot be read or parsed stops sftpit from starting.
+- Host keys mounted at `/etc/ssh/ssh_host_ed25519_key`, `/etc/ssh/ssh_host_ecdsa_key` and `/etc/ssh/ssh_host_rsa_key`, as for the `atmoz/sftp` image, are used when present. Only the ones present are served, and the key files must be readable by the user the container runs as. A key that cannot be read or parsed stops sftpit from starting.
 - `--control-host sftpit` lets the API answer requests addressed to `sftpit`, so any container on the network can turn faults on.
 - `user` runs sftpit as you, so it can create the host keys in `sftpit/hostkeys` on the first start. Commit them so everyone sees the same fingerprints.
 - The workspace is temporary. Mount a folder and pass `--data-dir` to keep it.
@@ -362,6 +363,7 @@ server:
   sftp_listen: "127.0.0.1:2122"
   http_listen: "127.0.0.1:8122"
   host_key: "./hostkeys" # optional; see Host keys
+  legacy_algorithms: false # optional; true is the same as --legacy-algorithms
 
 storage:
   data_dir: "./sandbox-data" # optional; keep the workspace
