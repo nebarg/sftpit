@@ -301,7 +301,7 @@ With `--seed-dir`, sftpit copies the folder at startup, keeping permissions and 
 
 Files live in a workspace, a temporary folder deleted when sftpit stops. With `--data-dir`, sftpit keeps the workspace instead, with the files of its last five runs in `runs/<run>/fs/`. The folder must be empty or an existing sftpit workspace, and only one sftpit can use it at a time.
 
-Files are stored in `fs/` under the names clients give them, so files added there by hand are served over SFTP, and uploads can be read from there. The API's file listing shows only folders and regular files. A file system that ignores case, such as the default one on macOS, makes names that differ only in case the same file; on Linux they stay distinct.
+Files are stored in `fs/` under the names clients give them, so files added there by hand are served over SFTP, and uploads can be read from there. The API's file listing shows only folders and regular files. A file system that ignores case, such as the default one on macOS, makes names that differ only in case the same file; on Linux they stay distinct. On the default macOS file system, names that differ only in how an accented letter is encoded, such as é as one character or as e followed by a combining accent, are also the same file; on Linux they stay distinct.
 
 </details>
 
@@ -416,7 +416,7 @@ sftpit speaks SFTP version 3 and follows OpenSSH's `sftp-server` closely. The di
 - paths are cleaned before use, so a trailing slash after a file name, or `..` after a folder that doesn't exist, is ignored where OpenSSH answers "no such file";
 - `posix-rename@openssh.com` doesn't replace an empty folder with another folder;
 - listings show the owner and group as numbers;
-- names are stored as given, so the host's file system decides whether names that differ only in case are the same file.
+- names are stored as given, so the host's file system decides whether names that differ only in case, or only in how an accented letter is encoded, are the same file.
 
 As on OpenSSH, a standard rename fails when the target exists, and `posix-rename@openssh.com` replaces it. A login ends after six failed attempts, and each key an SSH agent offers counts as one, so log in as a key user with `-i KEY -o IdentitiesOnly=yes`.
 
