@@ -50,9 +50,9 @@ Flags:
                        :8122 in the container profile)
   --control-host NAME  also answer control API requests addressed to NAME,
                        such as a compose service's name; may be repeated
-  --legacy-algorithms  also offer older key exchanges, ciphers, MACs and the
-                       SHA-1 RSA host key signature, for old clients that
-                       cannot connect otherwise
+  --legacy-algorithms  also offer older key exchanges, ciphers and the SHA-1
+                       RSA host key signature, for old clients that cannot
+                       connect otherwise
   --seed-dir DIR       start every run with a copy of the files under DIR,
                        as they are at startup
   --data-dir DIR       keep the workspace in DIR, with its host keys and its
