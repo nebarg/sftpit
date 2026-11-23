@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -307,30 +306,8 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 
 func TestAFailedResetLeavesTheRunUnavailableUntilOneSucceeds(t *testing.T) {
 	m, addr := startManager(t, Options{})
-	release := make(chan struct{})
-	free := sync.OnceFunc(func() { close(release) })
-	// Cleanups run last first, so this frees the session before the
-	// server is closed.
-	t.Cleanup(free)
-	started := make(chan struct{}, 1)
-	// A session that outlasts its connection, as none of the proxy's do.
-	m.mu.Lock()
-	m.current.handler = func(context.Context, *sshfront.Conn, io.ReadWriteCloser) error {
-		started <- struct{}{}
-		<-release
-		return nil
-	}
-	m.mu.Unlock()
 	first := m.Status().Run
-	session, err := dialSSH(t, addr).NewSession()
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer session.Close()
-	if err := session.RequestSubsystem("sftp"); err != nil {
-		t.Fatalf("RequestSubsystem(sftp): %v", err)
-	}
-	testutil.Receive(t, started)
+	free := holdSession(t, m, addr)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -452,27 +429,7 @@ func download(t *testing.T, c *sftp.Client, name string) string {
 // starting a run that nothing would serve.
 func TestAResetUnderwayWhenTheManagerClosesStartsNoRun(t *testing.T) {
 	m, addr := startManager(t, Options{})
-	release := make(chan struct{})
-	free := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(free)
-	started := make(chan struct{}, 1)
-	m.mu.Lock()
-	m.current.handler = func(context.Context, *sshfront.Conn, io.ReadWriteCloser) error {
-		started <- struct{}{}
-		<-release
-		return nil
-	}
-	m.mu.Unlock()
-	client := dialSSH(t, addr)
-	session, err := client.NewSession()
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer session.Close()
-	if err := session.RequestSubsystem("sftp"); err != nil {
-		t.Fatalf("RequestSubsystem(sftp): %v", err)
-	}
-	testutil.Receive(t, started)
+	free := holdSession(t, m, addr)
 
 	reset := make(chan error, 1)
 	go func() {
