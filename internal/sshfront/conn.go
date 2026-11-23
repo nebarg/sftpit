@@ -109,6 +109,10 @@ type gate struct {
 	closed    chan struct{}
 	closeOnce sync.Once
 
+	// closeConn closes the connection once, however many of Close and abort
+	// race to do it, and gives each the same result.
+	closeConn func() error
+
 	// deliberate is set when the server closes the connection on purpose,
 	// through Conn or as it shuts down, rather than the SSH layer closing it
 	// on a failure.
@@ -116,7 +120,12 @@ type gate struct {
 }
 
 func newGate(c net.Conn) *gate {
-	return &gate{Conn: c, frozen: make(chan struct{}), closed: make(chan struct{})}
+	return &gate{
+		Conn:      c,
+		frozen:    make(chan struct{}),
+		closed:    make(chan struct{}),
+		closeConn: sync.OnceValue(c.Close),
+	}
 }
 
 func (g *gate) Read(p []byte) (int, error) {
@@ -147,14 +156,14 @@ func (g *gate) Close() error {
 		// closeNormally set, ends the drain.
 		_, _ = io.Copy(io.Discard, g.Conn)
 	}
-	return g.Conn.Close()
+	return g.closeConn()
 }
 
 // abort closes the connection at once, cutting any drain short.
 func (g *gate) abort() error {
 	g.deliberate.Store(true)
 	g.closeOnce.Do(func() { close(g.closed) })
-	return g.Conn.Close()
+	return g.closeConn()
 }
 
 // closeNormally stops the SSH layer reading and writing and sends the client
