@@ -10,7 +10,15 @@ cd "$(dirname "$0")/../.."
 # directory. Free ports keep the check off a local sftpit's.
 export SFTPIT_UID="$(id -u)" SFTPIT_GID="$(id -g)" SFTPIT_PORT=0 SFTPIT_CONTROL_PORT=0
 compose="docker compose --project-name sftpit-container-check --file examples/compose/docker-compose.yml --file test/container/docker-compose.yml"
-trap '$compose down --volumes --remove-orphans' EXIT
+SFTPIT_KEYS_DIR="$(mktemp -d)"
+export SFTPIT_KEYS_DIR
+trap '$compose down --volumes --remove-orphans; rm -rf "$SFTPIT_KEYS_DIR"' EXIT
+
+# A throwaway key pair, readable by the containers' users, whose IDs are not
+# yours.
+ssh-keygen -q -t ed25519 -N '' -C sftpit-container-check -f "$SFTPIT_KEYS_DIR/id"
+chmod 755 "$SFTPIT_KEYS_DIR"
+chmod 644 "$SFTPIT_KEYS_DIR/id" "$SFTPIT_KEYS_DIR/id.pub"
 
 $compose run --rm client
 
