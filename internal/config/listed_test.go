@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -232,6 +233,21 @@ func TestLoadRefusesAMountedKeyFileItCannotUse(t *testing.T) {
 				t.Errorf("the error %q repeats key material", err)
 			}
 		})
+	}
+}
+
+func TestLoadRefusesAMountedKeyFileItCannotRead(t *testing.T) {
+	homes := t.TempDir()
+	file := filepath.Join(homes, "foo", ".ssh", "keys", "gone.pub")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(homes, "missing"), file); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(Options{Users: []string{"foo::1001"}, MountedHomeDir: homes, LookupEnv: noEnv})
+	if want := "user foo: config: open " + file + ": no such file or directory"; err == nil || err.Error() != want {
+		t.Errorf("Load error = %v, want %q", err, want)
 	}
 }
 

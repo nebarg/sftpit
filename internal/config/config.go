@@ -731,7 +731,7 @@ func (u userConfig) resolve(dir string, secrets map[string]string) (sshfront.Use
 func readAuthorizedKeys(name string) ([]ssh.PublicKey, error) {
 	data, err := os.ReadFile(name)
 	if err != nil {
-		return nil, fmt.Errorf("authorized_keys: %w", err)
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	var keys []ssh.PublicKey
 	for i, line := range bytes.Split(data, []byte("\n")) {
