@@ -19,6 +19,7 @@ func TestParseListedUserReadsEachForm(t *testing.T) {
 		entry string
 		want  listedUser
 	}{
+		{"foo", listedUser{name: "foo"}},
 		{"foo:pass", listedUser{name: "foo", password: "pass"}},
 		{"foo:", listedUser{name: "foo"}},
 		{"foo::1001", listedUser{name: "foo", uid: new(1001)}},
@@ -45,7 +46,6 @@ func TestParseListedUserSaysWhatIsWrongWithoutThePassword(t *testing.T) {
 	tests := []struct {
 		name, entry, want string
 	}{
-		{"no password field", "foo", form},
 		{"no name", ":s3cret", form},
 		{"a name with a slash", "a/b:s3cret", `user "a/b": the name must be usable as a directory name under /home`},
 		{"a name with a NUL", "a\x00b:s3cret", `user "a\x00b": the name must be usable as a directory name under /home`},
@@ -112,17 +112,14 @@ func TestLoadWithOnlyListedUsersHasNoTestUser(t *testing.T) {
 
 func TestLoadRejectsListedUsersItCannotUse(t *testing.T) {
 	dir := t.TempDir()
-	config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), "schema_version: 1\nusers:\n  - {name: configured, password_env: P}\n")
-	file := testutil.WriteFile(t, filepath.Join(dir, "users.conf"), "ok:pass\nbroken\n")
+	file := testutil.WriteFile(t, filepath.Join(dir, "users.conf"), "ok:pass\n:broken\n")
 	tests := []struct {
 		name string
 		opts Options
 		env  fakeEnv
 		want string
 	}{
-		{"a name given twice", Options{Users: []string{"foo:one", "foo:two"}}, nil, "user foo is given more than once"},
-		{"a name the configuration has", Options{ConfigFile: config, Users: []string{"configured:pass"}}, fakeEnv{"P": "password"}, "user configured is given more than once"},
-		{"a bad entry in the variable", Options{}, fakeEnv{"SFTP_USERS": "foo:pass bar"}, "SFTP_USERS: a user is given as name:password, optionally followed by :uid:gid:folders"},
+		{"a bad entry in the variable", Options{}, fakeEnv{"SFTP_USERS": "foo:pass :bar"}, "SFTP_USERS: a user is given as name:password, optionally followed by :uid:gid:folders"},
 		{"a bad line in the file", Options{UsersFile: file}, nil, file + ":2: a user is given as name:password, optionally followed by :uid:gid:folders"},
 	}
 	for _, tt := range tests {
@@ -135,13 +132,82 @@ func TestLoadRejectsListedUsersItCannotUse(t *testing.T) {
 	}
 }
 
+func TestLoadKeepsTheFirstOfAUserGivenMoreThanOnce(t *testing.T) {
+	config := testutil.WriteFile(t, filepath.Join(t.TempDir(), "sftpit.yaml"), "schema_version: 1\nusers:\n  - {name: configured, password_env: P, home: /configured}\n")
+	env := fakeEnv{"P": "password", "SFTP_USERS": "foo:two:1002:100:second configured:three"}
+
+	cfg, err := Load(Options{ConfigFile: config, Users: []string{"foo:one:1001:100:first"}, LookupEnv: env.lookup})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantUsers := []sshfront.User{
+		{Name: "configured", Password: "password", Home: "/configured"},
+		{Name: "foo", Password: "one", Home: "/", Root: "/home/foo"},
+	}
+	if !reflect.DeepEqual(cfg.Users, wantUsers) {
+		t.Errorf("Users = %+v, want %+v", cfg.Users, wantUsers)
+	}
+	if want := []Folder{{Path: "/home/foo/first"}}; !reflect.DeepEqual(cfg.Folders, want) {
+		t.Errorf("Folders = %v, want %v", cfg.Folders, want)
+	}
+	want := []string{
+		"user foo is given more than once, so only the first is used",
+		"user configured is given more than once, so only the first is used",
+	}
+	if !reflect.DeepEqual(cfg.Warnings, want) {
+		t.Errorf("Warnings = %q, want %q", cfg.Warnings, want)
+	}
+}
+
+func TestLoadGivesARepeatedUserNoUIDOfItsOwn(t *testing.T) {
+	homes := t.TempDir()
+	table := writeMountTable(t, filepath.Join(homes, "foo", "upload"))
+
+	cfg, err := Load(Options{Users: []string{"foo:one", "foo:two", "bar:three"}, MountedHomeDir: homes, MountTable: table, LookupEnv: noEnv})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := map[string]backend.Owner{"foo": {UID: 1000, GID: 100}, "bar": {UID: 1001, GID: 100}}; !reflect.DeepEqual(cfg.Owners, want) {
+		t.Errorf("Owners = %+v, want %+v", cfg.Owners, want)
+	}
+}
+
+func TestLoadReadsTheLegacyUsersFileOnlyWithoutTheUsersFile(t *testing.T) {
+	dir := t.TempDir()
+	legacy := testutil.WriteFile(t, filepath.Join(dir, "sftp-users.conf"), "old:pass\n")
+	file := filepath.Join(dir, "sftp", "users.conf")
+	tests := []struct {
+		name string
+		file string
+		want string
+	}{
+		{"no users file", "", "old"},
+		{"a users file", "new:pass\n", "new"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.file != "" {
+				testutil.WriteFile(t, file, tt.file)
+				t.Cleanup(func() { os.Remove(file) })
+			}
+			cfg, err := Load(Options{UsersFile: file, LegacyUsersFile: legacy, LookupEnv: noEnv})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if len(cfg.Users) != 1 || cfg.Users[0].Name != tt.want {
+				t.Errorf("Users = %+v, want only %s", cfg.Users, tt.want)
+			}
+		})
+	}
+}
+
 func TestWithListedGivesEachUserAHomeOfItsOwn(t *testing.T) {
 	listed := []listedUser{
 		{name: "foo", password: "one", folders: []string{"/upload", "/in/orders"}},
 		{name: "bar", password: "two", folders: []string{"/upload", "/outside"}},
 	}
-	users, folders, err := withListed([]sshfront.User{{Name: "configured", Password: "p", Home: "/c"}}, listed, "", "/home", nil)
-	if err != nil {
+	cfg := &Config{Users: []sshfront.User{{Name: "configured", Password: "p", Home: "/c"}}}
+	if err := withListed(cfg, listed, "", "/home"); err != nil {
 		t.Fatalf("withListed: %v", err)
 	}
 	wantUsers := []sshfront.User{
@@ -149,12 +215,12 @@ func TestWithListedGivesEachUserAHomeOfItsOwn(t *testing.T) {
 		{Name: "foo", Password: "one", Home: "/", Root: "/home/foo"},
 		{Name: "bar", Password: "two", Home: "/", Root: "/home/bar"},
 	}
-	if !reflect.DeepEqual(users, wantUsers) {
-		t.Errorf("users = %+v, want %+v", users, wantUsers)
+	if !reflect.DeepEqual(cfg.Users, wantUsers) {
+		t.Errorf("Users = %+v, want %+v", cfg.Users, wantUsers)
 	}
 	wantFolders := []Folder{{Path: "/home/foo/upload"}, {Path: "/home/foo/in/orders"}, {Path: "/home/bar/upload"}, {Path: "/home/bar/outside"}}
-	if !reflect.DeepEqual(folders, wantFolders) {
-		t.Errorf("folders = %v, want %v", folders, wantFolders)
+	if !reflect.DeepEqual(cfg.Folders, wantFolders) {
+		t.Errorf("Folders = %v, want %v", cfg.Folders, wantFolders)
 	}
 }
 
@@ -191,13 +257,10 @@ func TestLoadReadsEveryKeyOfAMountedFile(t *testing.T) {
 	}
 }
 
-func TestLoadIgnoresMountedFilesThatAreNotKeys(t *testing.T) {
+func TestLoadReadsEveryMountedFileButHiddenOnes(t *testing.T) {
 	homes := t.TempDir()
-	keys := writeMountedKeys(t, homes, "foo", "id.pub")
-	keysDir := filepath.Join(homes, "foo", ".ssh", "keys")
-	testutil.WriteFile(t, filepath.Join(keysDir, "notes.txt"), "not a key")
-	testutil.WriteFile(t, filepath.Join(keysDir, "id_ed25519"), "not a key")
-	testutil.WriteFile(t, filepath.Join(keysDir, "nested.pub", "inner.pub"), "not a key")
+	keys := writeMountedKeys(t, homes, "foo", "authorized_keys", "id.pub")
+	writeMountedKeys(t, homes, "foo", ".hidden.pub", filepath.Join("nested", "inner.pub"))
 
 	cfg, err := Load(Options{Users: []string{"foo::1001"}, MountedHomeDir: homes, LookupEnv: noEnv})
 	if err != nil {
@@ -205,6 +268,9 @@ func TestLoadIgnoresMountedFilesThatAreNotKeys(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.Users[0].AuthorizedKeys, keys) {
 		t.Errorf("AuthorizedKeys = %v, want %v", cfg.Users[0].AuthorizedKeys, keys)
+	}
+	if cfg.Warnings != nil {
+		t.Errorf("Warnings = %q, want none", cfg.Warnings)
 	}
 }
 
@@ -218,26 +284,61 @@ func TestLoadTakesAMissingKeysDirectoryAsNoKeys(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesAMountedKeyFileItCannotUse(t *testing.T) {
+func TestLoadSkipsWhatIsNotAKeyInAMountedFile(t *testing.T) {
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOxbLxUlPSDoUjFAHrnh+h4GuV/Xyr3pgQ7LyY2IHrtN"
 	tests := []struct {
-		name, content, want string
+		name, content string
+		keys          int
+		want          string
 	}{
-		{"not a key", "AAAAC3NzaC1lZDI1NTE5AAAAIsecret-material\n", ":1: ssh: no key found"},
-		{"an empty file", "", ": no keys found"},
-		{"a key with options", "no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOxbLxUlPSDoUjFAHrnh+h4GuV/Xyr3pgQ7LyY2IHrtN\n", `:1: key options such as "no-pty" are not supported`},
+		{"a private key", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAsecret-material\n-----END OPENSSH PRIVATE KEY-----\n", 0, " holds no public key, so it is skipped"},
+		{"a line that is not a key", key + "\nAAAAC3NzaC1lZDI1NTE5AAAAIsecret-material\n", 1, ":2 is not a public key, so it is skipped"},
+		{"a key with options", `no-pty,environment="TOKEN=secret-material" ` + key + "\n", 1, ":1: the key's options no-pty, environment are not applied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			homes := t.TempDir()
-			file := testutil.WriteFile(t, filepath.Join(homes, "foo", ".ssh", "keys", "bad.pub"), tt.content)
-			_, err := Load(Options{Users: []string{"foo::1001"}, MountedHomeDir: homes, LookupEnv: noEnv})
-			if want := "user foo: " + file + tt.want; err == nil || err.Error() != want {
-				t.Errorf("Load error = %v, want %q", err, want)
+			file := testutil.WriteFile(t, filepath.Join(homes, "foo", ".ssh", "keys", "mounted"), tt.content)
+			cfg, err := Load(Options{Users: []string{"foo:pass"}, MountedHomeDir: homes, LookupEnv: noEnv})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
 			}
-			if err != nil && strings.Contains(err.Error(), "secret-material") {
-				t.Errorf("the error %q repeats key material", err)
+			if got := len(cfg.Users[0].AuthorizedKeys); got != tt.keys {
+				t.Errorf("%d keys, want %d", got, tt.keys)
+			}
+			if want := []string{"user foo: " + file + tt.want}; !reflect.DeepEqual(cfg.Warnings, want) {
+				t.Errorf("Warnings = %q, want %q", cfg.Warnings, want)
+			}
+			if strings.Contains(strings.Join(cfg.Warnings, "\n"), "secret-material") {
+				t.Errorf("the warnings %q repeat what the file holds", cfg.Warnings)
 			}
 		})
+	}
+}
+
+func TestLoadTakesAnEmptyMountedFileAsNoKeys(t *testing.T) {
+	homes := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(homes, "foo", ".ssh", "keys", "empty.pub"), "# none yet\n")
+
+	cfg, err := Load(Options{Users: []string{"foo:pass"}, MountedHomeDir: homes, LookupEnv: noEnv})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Users[0].AuthorizedKeys != nil || cfg.Warnings != nil {
+		t.Errorf("AuthorizedKeys = %v, Warnings = %q; want neither", cfg.Users[0].AuthorizedKeys, cfg.Warnings)
+	}
+}
+
+func TestLoadTakesABareNameAsAUserWhoLogsInByKey(t *testing.T) {
+	homes := t.TempDir()
+	keys := writeMountedKeys(t, homes, "foo", "id.pub")
+
+	cfg, err := Load(Options{MountedHomeDir: homes, LookupEnv: fakeEnv{"SFTP_USERS": "foo"}.lookup})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := []sshfront.User{{Name: "foo", AuthorizedKeys: keys, Home: "/", Root: "/home/foo"}}; !reflect.DeepEqual(cfg.Users, want) {
+		t.Errorf("Users = %+v, want %+v", cfg.Users, want)
 	}
 }
 
@@ -262,7 +363,7 @@ func TestLoadRefusesAListedUserWithNeitherPasswordNorKey(t *testing.T) {
 		name, home, want string
 	}{
 		{"no keys directory in use", "", "user foo: a password is required"},
-		{"a keys directory in use", homes, "user foo: give a password, or mount a public key file ending in .pub in " + filepath.Join(homes, "foo", ".ssh", "keys")},
+		{"a keys directory in use", homes, "user foo: give a password, or mount a public key file in " + filepath.Join(homes, "foo", ".ssh", "keys")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

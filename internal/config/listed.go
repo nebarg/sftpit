@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -22,7 +21,7 @@ import (
 const usersEnv = "SFTP_USERS"
 
 // listedUser is a user given in the form the atmoz/sftp image takes,
-// name:password[:e][:uid[:gid[:folder[,folder]...]]], so that a setup
+// name[:password[:uid[:gid[:folder[,folder]...]]]], so that a setup
 // written for that image declares its users to sftpit unchanged.
 type listedUser struct {
 	name, password string
@@ -39,14 +38,17 @@ type listedUser struct {
 // repeat the entry, which holds a password.
 func parseListedUser(entry string) (listedUser, error) {
 	fields := strings.Split(entry, ":")
-	if len(fields) < 2 || fields[0] == "" {
+	if fields[0] == "" {
 		return listedUser{}, errors.New("a user is given as name:password, optionally followed by :uid:gid:folders")
 	}
-	u := listedUser{name: fields[0], password: fields[1]}
+	u := listedUser{name: fields[0]}
+	if len(fields) > 1 {
+		u.password = fields[1]
+	}
 	if strings.ContainsAny(u.name, "/\x00") || u.name == "." || u.name == ".." {
 		return listedUser{}, fmt.Errorf("user %q: the name must be usable as a directory name under /home", u.name)
 	}
-	rest := fields[2:]
+	rest := fields[min(2, len(fields)):]
 	if len(rest) > 0 && rest[0] == "e" {
 		return listedUser{}, fmt.Errorf("user %s: an encrypted password can't be checked; give the password itself", u.name)
 	}
@@ -123,6 +125,15 @@ func listedUsers(file string, entries []string, lookupEnv func(string) (string, 
 	return users, nil
 }
 
+// usersFile returns file, or legacy if file does not exist, which is how
+// the atmoz/sftp image still reads users from where it once did.
+func usersFile(file, legacy string) string {
+	if _, err := os.Stat(file); legacy != "" && errors.Is(err, fs.ErrNotExist) {
+		return legacy
+	}
+	return file
+}
+
 // readUsersFile reads the users in the file name, one to a line, skipping
 // blank lines and those that begin with #. A file that does not exist lists
 // none.
@@ -185,43 +196,64 @@ func listedOwners(listed []listedUser) map[string]backend.Owner {
 	return owners
 }
 
-// withListed returns users with each of listed added, confined to a home of
-// its own at homes/<name> and starting at its /, and the folders to make
-// for them, inside those homes. A user with an owner in owners has its
-// folders given to its uid and the users group, as the atmoz/sftp image
-// does. Each user's keys are the *.pub files in keysDir/<name>/.ssh/keys,
-// unless keysDir is "". It refuses a name given more than once and a user
-// who has neither a password nor a key.
-func withListed(users []sshfront.User, listed []listedUser, keysDir, homes string, owners map[string]backend.Owner) ([]sshfront.User, []Folder, error) {
-	var folders []Folder
+// withoutRepeats returns listed without the users whose name users or an
+// earlier entry of listed has, with a warning for each, since the
+// atmoz/sftp image keeps the first user of a name.
+func withoutRepeats(users []sshfront.User, listed []listedUser) ([]listedUser, []string) {
+	names := make(map[string]bool, len(users)+len(listed))
+	for _, u := range users {
+		names[u.Name] = true
+	}
+	var kept []listedUser
+	var warnings []string
 	for _, l := range listed {
-		if slices.ContainsFunc(users, func(u sshfront.User) bool { return u.Name == l.name }) {
-			return nil, nil, fmt.Errorf("user %s is given more than once", l.name)
+		if names[l.name] {
+			warnings = append(warnings, fmt.Sprintf("user %s is given more than once, so only the first is used", l.name))
+			continue
 		}
+		names[l.name] = true
+		kept = append(kept, l)
+	}
+	return kept, warnings
+}
+
+// withListed adds each of listed to cfg's users, confined to a home of its
+// own at homes/<name> and starting at its /, and to cfg's folders the
+// folders to make for them, inside those homes. A user with an owner in
+// cfg.Owners has its folders given to its uid and the users group, as the
+// atmoz/sftp image does. Each user's keys are those in the files in
+// keysDir/<name>/.ssh/keys, unless keysDir is "". It refuses a user who has
+// neither a password nor a key.
+func withListed(cfg *Config, listed []listedUser, keysDir, homes string) error {
+	for _, l := range listed {
 		var keys []ssh.PublicKey
 		if keysDir != "" {
+			var warnings []string
 			var err error
-			if keys, err = readMountedKeys(keysDir, l.name); err != nil {
-				return nil, nil, fmt.Errorf("user %s: %w", l.name, err)
+			if keys, warnings, err = readMountedKeys(keysDir, l.name); err != nil {
+				return fmt.Errorf("user %s: %w", l.name, err)
+			}
+			for _, w := range warnings {
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("user %s: %s", l.name, w))
 			}
 		}
 		if l.password == "" && len(keys) == 0 {
 			if keysDir == "" {
-				return nil, nil, fmt.Errorf("user %s: a password is required", l.name)
+				return fmt.Errorf("user %s: a password is required", l.name)
 			}
-			return nil, nil, fmt.Errorf("user %s: give a password, or mount a public key file ending in .pub in %s", l.name, mountedKeysDir(keysDir, l.name))
+			return fmt.Errorf("user %s: give a password, or mount a public key file in %s", l.name, mountedKeysDir(keysDir, l.name))
 		}
 		root := path.Join(homes, l.name)
-		users = append(users, sshfront.User{Name: l.name, Password: l.password, AuthorizedKeys: keys, Home: "/", Root: root})
+		cfg.Users = append(cfg.Users, sshfront.User{Name: l.name, Password: l.password, AuthorizedKeys: keys, Home: "/", Root: root})
 		for _, folder := range l.folders {
 			f := Folder{Path: path.Join(root, folder)}
-			if o, ok := owners[l.name]; ok {
+			if o, ok := cfg.Owners[l.name]; ok {
 				f.Owner = &backend.Owner{UID: o.UID, GID: usersGroup}
 			}
-			folders = append(folders, f)
+			cfg.Folders = append(cfg.Folders, f)
 		}
 	}
-	return users, folders, nil
+	return nil
 }
 
 // mountedKeysDir returns the directory in which the atmoz/sftp image looks
@@ -230,28 +262,68 @@ func mountedKeysDir(dir, name string) string {
 	return filepath.Join(dir, name, ".ssh", "keys")
 }
 
-// readMountedKeys returns the keys in the *.pub files of the user's keys
-// directory, in the order of their names. A directory that does not exist
-// holds none.
-func readMountedKeys(dir, name string) ([]ssh.PublicKey, error) {
+// readMountedKeys returns the keys in the files of the user's keys
+// directory, in the order of their names, skipping hidden files, as the
+// atmoz/sftp image does. Where that image would leave OpenSSH to ignore
+// what is not a key and to apply key options, it returns warnings instead,
+// since sftpit applies no options. A directory that does not exist holds
+// no keys.
+func readMountedKeys(dir, name string) ([]ssh.PublicKey, []string, error) {
 	keysDir := mountedKeysDir(dir, name)
 	entries, err := os.ReadDir(keysDir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+		return nil, nil, fmt.Errorf("config: %w", err)
 	}
 	var keys []ssh.PublicKey
+	var warnings []string
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".pub" {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		fileKeys, err := readAuthorizedKeys(filepath.Join(keysDir, e.Name()))
+		file := filepath.Join(keysDir, e.Name())
+		data, err := os.ReadFile(file)
 		if err != nil {
-			return nil, err
+			return nil, nil, fmt.Errorf("config: %w", err)
 		}
+		fileKeys, fileWarnings := lenientKeys(file, authorizedKeyLines(data))
 		keys = append(keys, fileKeys...)
+		warnings = append(warnings, fileWarnings...)
 	}
-	return keys, nil
+	return keys, warnings, nil
+}
+
+// lenientKeys returns the keys of lines, read from file, with a warning for
+// each key that has options and one for the lines that are not keys: for
+// the whole file if it holds no key, as a private key would, or else for
+// each line.
+func lenientKeys(file string, lines []authorizedKeyLine) ([]ssh.PublicKey, []string) {
+	var keys []ssh.PublicKey
+	var warnings, notKeys []string
+	for _, l := range lines {
+		if l.err != nil {
+			notKeys = append(notKeys, fmt.Sprintf("%s:%d is not a public key, so it is skipped", file, l.number))
+			continue
+		}
+		if len(l.options) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s:%d: the key's options %s are not applied", file, l.number, optionNames(l.options)))
+		}
+		keys = append(keys, l.key)
+	}
+	if len(keys) == 0 && len(notKeys) > 0 {
+		return nil, []string{file + " holds no public key, so it is skipped"}
+	}
+	return keys, append(warnings, notKeys...)
+}
+
+// optionNames returns the names of key options, without their values,
+// which can hold secrets, separated by commas.
+func optionNames(options []string) string {
+	names := make([]string, len(options))
+	for i, o := range options {
+		names[i], _, _ = strings.Cut(o, "=")
+	}
+	return strings.Join(names, ", ")
 }

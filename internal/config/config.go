@@ -187,12 +187,13 @@ type Options struct {
 	EnvFiles []string
 
 	// Users are users to add to the configuration's, each given as
-	// name:password[:e][:uid[:gid[:folder[,folder]...]]], the form the
+	// name[:password[:uid[:gid[:folder[,folder]...]]]], the form the
 	// atmoz/sftp image takes. UsersFile, if it exists, lists more, one to a
-	// line, and so does the SFTP_USERS environment variable, separated by
-	// spaces.
-	Users     []string
-	UsersFile string
+	// line, or else LegacyUsersFile, if it exists, and so does the
+	// SFTP_USERS environment variable, separated by spaces.
+	Users           []string
+	UsersFile       string
+	LegacyUsersFile string
 
 	// LookupEnv reads the process environment. Nil means os.LookupEnv.
 	LookupEnv func(string) (string, bool)
@@ -392,15 +393,17 @@ func read(opts Options) (*reading, error) {
 	if cfg.Users, err = resolveUsers(f.Users, dir, secrets.values); err != nil {
 		return nil, err
 	}
-	listed, err := listedUsers(opts.UsersFile, opts.Users, lookupEnv)
+	listed, err := listedUsers(usersFile(opts.UsersFile, opts.LegacyUsersFile), opts.Users, lookupEnv)
 	if err != nil {
 		return nil, err
 	}
+	listed, repeats := withoutRepeats(cfg.Users, listed)
+	cfg.Warnings = append(cfg.Warnings, repeats...)
 	homes, err := serveMountedHomes(cfg, opts, listed)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Users, cfg.Folders, err = withListed(cfg.Users, listed, opts.MountedHomeDir, homes, cfg.Owners); err != nil {
+	if err := withListed(cfg, listed, opts.MountedHomeDir, homes); err != nil {
 		return nil, err
 	}
 	if len(cfg.Users) == 0 {
@@ -790,24 +793,44 @@ func readAuthorizedKeys(name string) ([]ssh.PublicKey, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	var keys []ssh.PublicKey
-	for i, line := range bytes.Split(data, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] == '#' {
-			continue
+	for _, l := range authorizedKeyLines(data) {
+		if l.err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", name, l.number, l.err)
 		}
-		key, _, options, _, err := ssh.ParseAuthorizedKey(line)
-		if err != nil {
-			return nil, fmt.Errorf("%s:%d: %w", name, i+1, err)
+		if len(l.options) > 0 {
+			return nil, fmt.Errorf("%s:%d: key options such as %q are not supported", name, l.number, l.options[0])
 		}
-		if len(options) > 0 {
-			return nil, fmt.Errorf("%s:%d: key options such as %q are not supported", name, i+1, options[0])
-		}
-		keys = append(keys, key)
+		keys = append(keys, l.key)
 	}
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("%s: no keys found", name)
 	}
 	return keys, nil
+}
+
+// authorizedKeyLine is a line of an authorized_keys file that is neither
+// blank nor a comment: its key and options, or the error parsing it.
+type authorizedKeyLine struct {
+	number  int
+	key     ssh.PublicKey
+	options []string
+	err     error
+}
+
+// authorizedKeyLines parses each line of data that is neither blank nor a
+// comment.
+func authorizedKeyLines(data []byte) []authorizedKeyLine {
+	var lines []authorizedKeyLine
+	for i, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		l := authorizedKeyLine{number: i + 1}
+		l.key, _, l.options, _, l.err = ssh.ParseAuthorizedKey(line)
+		lines = append(lines, l)
+	}
+	return lines
 }
 
 // secretLookup is what looking up the referenced variables found.

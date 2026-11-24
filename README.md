@@ -288,9 +288,9 @@ Users can be given after the flags, in the form the `atmoz/sftp` image takes, so
 - In the Files view and the files API, their files appear under `/home/<name>/`, or under `/<name>/` while folders are mounted in the homes. Faults and read-only paths use the paths the client sends, such as `/upload`.
 - The `uid` and `gid` set who owns what the user creates while folders are mounted in the homes, as described in [Docker Compose](#running-sftpit). Otherwise they are accepted and not used.
 - An encrypted password, marked with `:e`, is refused: give the password itself.
-- With `--profile container`, the `*.pub` files mounted at `/home/<name>/.ssh/keys/` are that user's login keys, as for the `atmoz/sftp` image, and the password may then be left empty, as in `foo::1001`. A user with a password and keys can use either. Key options such as `from=` are refused. Without the container profile, a password is required.
-- The `SFTP_USERS` environment variable lists users in the same form, separated by spaces. With `--profile container`, so does `/etc/sftp/users.conf`, one to a line.
-- These users are added to those of a configuration file. With any user given, `test` is not accepted.
+- With `--profile container`, the keys in the files mounted at `/home/<name>/.ssh/keys/` are that user's login keys, as for the `atmoz/sftp` image, and the password may then be left empty, as in `foo::1001`. A user with a password and keys can use either. Without the container profile, a password is required.
+- The `SFTP_USERS` environment variable lists users in the same form, separated by spaces. With `--profile container`, so does `/etc/sftp/users.conf`, one to a line, or `/etc/sftp-users.conf` if only that exists. In the variable and the files, a user who logs in only with keys can be given by name alone, as in `foo`.
+- These users are added to those of a configuration file. A user given more than once is added only the first time, and sftpit warns about the others when it starts. With any user given, `test` is not accepted.
 
 </details>
 
@@ -341,7 +341,7 @@ Add the service to the project's `docker-compose.yml`, as [`examples/compose`](e
 - The image runs `sftpit serve --profile container`, which listens on every interface in the container, and `command` adds flags and users to it. sftpit never chooses that profile itself on a host, since on a host that would include interfaces other machines can reach.
 - The image listens for SFTP on port 22, as the `atmoz/sftp` image does.
 - A setup written for the `atmoz/sftp` image can keep its `command`, such as `command: foo:pass:1001:100:upload`, and its `SFTP_USERS` variable, since sftpit reads [users on the command line](#running-sftpit) and `SFTP_USERS` in the same form.
-- Public keys mounted as `/home/<name>/.ssh/keys/*.pub` are the login keys of a user given in that form, and the password may be left empty. A file that cannot be read or parsed, or that has key options such as `from=`, stops sftpit from starting.
+- Public keys in files mounted in `/home/<name>/.ssh/keys/`, such as `/home/<name>/.ssh/keys/id_ed25519.pub`, are the login keys of a user given in that form, and the password may be left empty. Hidden files are skipped. A file that cannot be read stops sftpit from starting. sftpit warns when it starts about lines that are not public keys, which it skips, and about key options such as `from=`, which it does not apply.
 - Folders mounted in a home, such as `./upload:/home/foo/upload`, are served as they are, as with the `atmoz/sftp` image, so uploads land in the mounted folder. While any folder is mounted in `/home`, every run serves `/home` itself rather than files of its own:
   - a reset turns every fault off but leaves the files as they are, and the files outlive the container;
   - the Files view and the files API show a home as `/<name>/`;

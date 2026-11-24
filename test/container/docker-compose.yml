@@ -20,7 +20,7 @@ services:
     image: 'sftpit:local'
     command: ['--control-host', 'listed', 'foo::1001']
     volumes:
-      - '${SFTPIT_KEYS_DIR}/id.pub:/home/foo/.ssh/keys/id.pub:ro'
+      - '${SFTPIT_KEYS_DIR}/id.pub:/home/foo/.ssh/keys/authorized_keys:ro'
   mounted:
     image: 'sftpit:local'
     command: ['--control-host', 'mounted', 'bar:pass:1001::upload,in']

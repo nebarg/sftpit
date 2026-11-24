@@ -71,9 +71,11 @@ Each of these users has a home of their own, /home/name in the run's
 files, which they see as /, and cannot reach other users' files. The
 folders are made in it at the start of every run. The SFTP_USERS
 environment variable lists users in the same form, separated by spaces,
-and so does /etc/sftp/users.conf in the container profile, one to a line.
-In the container profile the *.pub files in /home/name/.ssh/keys are that
-user's login keys, and the password may be left empty.
+and so does /etc/sftp/users.conf in the container profile, one to a line,
+or /etc/sftp-users.conf if only that exists. A user given more than once
+is added only the first time. In the container profile the keys in the
+files in /home/name/.ssh/keys are that user's login keys, and the password
+may be left empty, or left out in the variable and the files.
 
 When folders are mounted in /home in the container profile, every run
 serves /home itself rather than files of its own, so resets leave the
@@ -83,8 +85,12 @@ image. --seed-dir cannot be used then.
 `
 
 // containerUsersFile lists users in the container profile, where the
-// atmoz/sftp image reads them from.
-const containerUsersFile = "/etc/sftp/users.conf"
+// atmoz/sftp image reads them from, and containerLegacyUsersFile lists them
+// in its place if only it exists, as that image still reads its former path.
+const (
+	containerUsersFile       = "/etc/sftp/users.conf"
+	containerLegacyUsersFile = "/etc/sftp-users.conf"
+)
 
 // containerHostKeyDir holds host keys in the container profile, where the
 // atmoz/sftp image has them mounted. Tests replace it so that they never
@@ -150,6 +156,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	opts.Users = flags.Args()
 	if opts.Profile == config.Container {
 		opts.UsersFile = containerUsersFile
+		opts.LegacyUsersFile = containerLegacyUsersFile
 		opts.MountedHostKeyDir = containerHostKeyDir
 		opts.MountedHomeDir = containerHomeDir
 		opts.MountTable = containerMountTable
