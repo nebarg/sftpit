@@ -1,6 +1,6 @@
 // Package runs serves the runs of a workspace. A Manager serves them one at
 // a time through its own SSH server, each run starting from a snapshot of
-// the seed. It resets to the next run, and adds, switches and removes the
+// the seed, or serving a host directory as it is. It resets to the next run, and adds, switches and removes the
 // current run's faults, turns its scenarios on and off, releases its stalls
 // and gives its events and files. Each session passes through the proxy,
 // which can inject faults, on its way to the embedded backend, and the
@@ -25,7 +25,8 @@ import (
 // Handler returns an sshfront.Handler that relays each SFTP session
 // through sftpproxy to a new session on embedded, which serves the run's
 // files, starting in the user's home directory and confined to the user's
-// root if it has one. Each session runs with opts,
+// root if it has one, and giving what it creates to the user's owner in
+// owners if it has one. Each session runs with opts,
 // its own connection as opts.Conn, so a Drop or Freeze acts on the client
 // that caused it, and the server that accepted the connection as
 // opts.Listener. Its faults and timers come from rules, for the user and key
@@ -36,7 +37,7 @@ import (
 // session logs with the connection's ID and user, as the SSH server does,
 // and records its events, if opts.Record is set, with the connection's ID,
 // user and key.
-func Handler(embedded *backend.Embedded, rules *faults.Engine, policy config.Policy, opts sftpproxy.Options) sshfront.Handler {
+func Handler(embedded *backend.Embedded, rules *faults.Engine, policy config.Policy, owners map[string]backend.Owner, opts sftpproxy.Options) sshfront.Handler {
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -57,6 +58,10 @@ func Handler(embedded *backend.Embedded, rules *faults.Engine, policy config.Pol
 			defer s.End()
 			opts.Faults, opts.Timers, opts.MoreTimers, opts.Released = s.Decide, s.Timers(), s.MoreTimers(), rules.Released
 		}
-		return sftpproxy.Serve(ctx, channel, embedded.Open(conn.Home(), conn.Root()), opts)
+		var owner *backend.Owner
+		if o, ok := owners[conn.User()]; ok {
+			owner = &o
+		}
+		return sftpproxy.Serve(ctx, channel, embedded.Open(conn.Home(), conn.Root(), owner), opts)
 	}
 }

@@ -207,7 +207,7 @@ func TestRunByteLimitCountsConfinedAndSharedSessionsTogether(t *testing.T) {
 
 func TestConfinedSessionFailsWhenItsDirectoryIsMissing(t *testing.T) {
 	_, e := newConfinedBackend(t, backend.Options{Limits: roomy})
-	conn := e.Open("/", "/home/gone")
+	conn := e.Open("/", "/home/gone", nil)
 	if err := conn.Close(); err == nil {
 		t.Fatal("a session confined to a missing directory ended without an error")
 	}

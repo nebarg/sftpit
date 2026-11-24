@@ -10,9 +10,9 @@ cd "$(dirname "$0")/../.."
 # directory. Free ports keep the check off a local sftpit's.
 export SFTPIT_UID="$(id -u)" SFTPIT_GID="$(id -g)" SFTPIT_PORT=0 SFTPIT_CONTROL_PORT=0
 compose="docker compose --project-name sftpit-container-check --file examples/compose/docker-compose.yml --file test/container/docker-compose.yml"
-SFTPIT_KEYS_DIR="$(mktemp -d)"
-export SFTPIT_KEYS_DIR
-trap '$compose down --volumes --remove-orphans; rm -rf "$SFTPIT_KEYS_DIR"' EXIT
+SFTPIT_KEYS_DIR="$(mktemp -d)" SFTPIT_UPLOAD_DIR="$(mktemp -d)"
+export SFTPIT_KEYS_DIR SFTPIT_UPLOAD_DIR
+trap '$compose down --volumes --remove-orphans; rm -rf "$SFTPIT_KEYS_DIR" "$SFTPIT_UPLOAD_DIR"' EXIT
 
 # A throwaway key pair, readable by the containers' users, whose IDs are not
 # yours.
@@ -21,6 +21,13 @@ chmod 755 "$SFTPIT_KEYS_DIR"
 chmod 644 "$SFTPIT_KEYS_DIR/id" "$SFTPIT_KEYS_DIR/id.pub"
 
 $compose run --rm client
+
+if [ "$(cat "$SFTPIT_UPLOAD_DIR/report.csv")" = report ]; then
+	echo "ok: the upload is in the folder mounted from the host"
+else
+	echo "FAIL: the upload is not in the folder mounted from the host" >&2
+	exit 1
+fi
 
 for port in 22 8122; do
 	published="$($compose port sftpit "$port")"

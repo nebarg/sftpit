@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -84,6 +86,38 @@ func SetMetadata(tb testing.TB, name string, mode fs.FileMode, mtime time.Time) 
 	if err := os.Chtimes(name, mtime, mtime); err != nil {
 		tb.Fatal(err)
 	}
+}
+
+// OtherOwner returns a user and group that files the test creates do not
+// get unless they are given them, and that it can give them: the test's
+// user with another of its groups, or, as root, another user and group. It
+// skips the test if there is none.
+func OtherOwner(tb testing.TB) (uid, gid int) {
+	tb.Helper()
+	if os.Geteuid() == 0 {
+		return 4242, 4343
+	}
+	groups, err := os.Getgroups()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	i := slices.IndexFunc(groups, func(g int) bool { return g != os.Getegid() })
+	if i < 0 {
+		tb.Skip("the test's user belongs to no other group to give files to")
+	}
+	return os.Geteuid(), groups[i]
+}
+
+// OwnerOf returns the user and group that own the file name, not following
+// a symbolic link.
+func OwnerOf(tb testing.TB, name string) (uid, gid int) {
+	tb.Helper()
+	info, err := os.Lstat(name)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	return int(st.Uid), int(st.Gid)
 }
 
 // Wire builds an SFTP packet field by field, for packets that the sftpwire

@@ -118,6 +118,7 @@ func TestServerReportsHowToConnect(t *testing.T) {
 		"default_login": map[string]any{"user": "test", "password": "test"},
 		"read_only":     []any{map[string]any{"path_prefix": "/reference"}},
 		"workspace":     "/tmp/w",
+		"keeps_files":   false,
 	}
 	if code != http.StatusOK || !equalJSON(body, want) {
 		t.Errorf("GET /api/server = %d %v, want %v", code, body, want)

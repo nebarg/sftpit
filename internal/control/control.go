@@ -3,7 +3,7 @@
 // which turn groups of faults on and off and can be saved, what clients did,
 // the run's files, how to connect, the server's status, the release of
 // held requests, and resets that turn every fault off and restore the
-// starting files. It serves the dashboard, which uses the API, too.
+// starting files, unless folders are mounted in them. It serves the dashboard, which uses the API, too.
 //
 // The API answers only requests addressed to a loopback host, or to a host
 // name it is given, such as a compose service's, so a web page cannot reach

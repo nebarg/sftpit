@@ -69,12 +69,17 @@ Users can be given after the flags, each as name:password or
 name:password:uid:gid:folder,folder, the form the atmoz/sftp image takes.
 Each of these users has a home of their own, /home/name in the run's
 files, which they see as /, and cannot reach other users' files. The
-folders are made in it at the start of every run; the uid and gid are not
-used. The SFTP_USERS environment variable lists users in the same form,
-separated by spaces, and so does /etc/sftp/users.conf in the container
-profile, one to a line. In the container profile the *.pub files in
-/home/name/.ssh/keys are that user's login keys, and the password may be
-left empty.
+folders are made in it at the start of every run. The SFTP_USERS
+environment variable lists users in the same form, separated by spaces,
+and so does /etc/sftp/users.conf in the container profile, one to a line.
+In the container profile the *.pub files in /home/name/.ssh/keys are that
+user's login keys, and the password may be left empty.
+
+When folders are mounted in /home in the container profile, every run
+serves /home itself rather than files of its own, so resets leave the
+files as they are, a home is /name in the run's files, and what each user
+creates belongs to their uid and gid, as it would with the atmoz/sftp
+image. --seed-dir cannot be used then.
 `
 
 // containerUsersFile lists users in the container profile, where the
@@ -90,6 +95,11 @@ var containerHostKeyDir = "/etc/ssh"
 // container profile, where the atmoz/sftp image has them mounted. Tests
 // replace it so that they never read the host's own /home.
 var containerHomeDir = "/home"
+
+// containerMountTable lists the container's mounts, among which serve looks
+// for folders mounted in containerHomeDir. Tests replace it so that the
+// host's own mounts never count.
+var containerMountTable = "/proc/self/mountinfo"
 
 func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
@@ -142,6 +152,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		opts.UsersFile = containerUsersFile
 		opts.MountedHostKeyDir = containerHostKeyDir
 		opts.MountedHomeDir = containerHomeDir
+		opts.MountTable = containerMountTable
+		opts.UID = os.Geteuid()
 	}
 	if readyPath != "" {
 		if err := prepareReadyFile(readyPath); err != nil {
@@ -207,7 +219,9 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	manager, err := runs.Start(workspace, runs.Options{
 		Server:     sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, LegacyAlgorithms: cfg.LegacyAlgorithms, Logger: logger},
 		SeedDir:    cfg.SeedDir,
+		FilesDir:   cfg.HomeDir,
 		Folders:    cfg.Folders,
+		Owners:     cfg.Owners,
 		Limits:     cfg.Limits,
 		ReplyOrder: cfg.ReplyOrder,
 		Policy:     cfg.Policy,
@@ -362,6 +376,9 @@ func printBanner(w io.Writer, addr, apiAddr string, workspace *runs.Workspace, r
 	} else {
 		fmt.Fprintf(w, "  workspace: %s (kept, with its last five runs)\n", workspace.Dir())
 	}
+	if cfg.HomeDir != "" {
+		fmt.Fprintf(w, "  files: %s, which resets leave as they are, since folders are mounted in it\n", cfg.HomeDir)
+	}
 	fmt.Fprintf(w, "  run: %s\n", run.ID)
 	if cfg.Scenario != "" {
 		fmt.Fprintf(w, "  scenario on: %s\n", cfg.Scenario)
@@ -417,6 +434,7 @@ func serverInfo(cfg *config.Config, sftpAddr, dir string, hostKeys []ssh.Signer)
 		Users:        []control.User{},
 		ReadOnly:     []control.ReadOnly{},
 		Workspace:    dir,
+		KeepsFiles:   cfg.HomeDir != "",
 	}
 	for _, u := range cfg.Users {
 		s.Users = append(s.Users, control.User{Name: u.Name, Home: u.Home, Password: u.Password != "", Keys: len(u.AuthorizedKeys)})

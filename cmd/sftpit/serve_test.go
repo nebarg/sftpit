@@ -318,6 +318,43 @@ func TestServeLogsInAListedUserByTheKeyMountedForThem(t *testing.T) {
 	}
 }
 
+func TestServeServesTheHomesWhenAFolderIsMountedInOne(t *testing.T) {
+	homes := t.TempDir()
+	withMountedHomeDir(t, homes)
+	testutil.WriteFile(t, filepath.Join(homes, "foo", "upload", "from-host.csv"), "host")
+	withMountTable(t, filepath.Join(homes, "foo", "upload"))
+
+	s := startServe(t, "--profile", "container", "foo:pass:::upload,in")
+	if want := "  files: " + homes + ", which resets leave as they are, since folders are mounted in it\n"; !strings.Contains(s.stdout.String(), want) {
+		t.Errorf("the banner lacks %q:\n%s", want, s.stdout.String())
+	}
+	if want := "warning: not running as root"; (os.Geteuid() != 0) != strings.Contains(s.stderr.String(), want) {
+		t.Errorf("stderr %q: a warning %q should appear exactly when not running as root", s.stderr.String(), want)
+	}
+	c := s.dial(t, "foo", "pass")
+	if info, err := c.Stat("/in"); err != nil || !info.IsDir() {
+		t.Errorf("foo has no /in (%v)", err)
+	}
+	f, err := c.Create("/upload/uploaded.csv")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	f.Close()
+
+	requestJSONStatus(t, "POST", "http://"+s.apiAddr+"/api/reset", "", http.StatusNoContent)
+	for _, name := range []string{"from-host.csv", "uploaded.csv"} {
+		if _, err := os.Stat(filepath.Join(homes, "foo", "upload", name)); err != nil {
+			t.Errorf("after a reset, %s is not in the mounted folder (%v)", name, err)
+		}
+	}
+	if got := requestJSON(t, "http://"+s.apiAddr+"/api/server"); got["keeps_files"] != true {
+		t.Errorf("the server = %v, want keeps_files true", got)
+	}
+	if got := requestJSON(t, "http://"+s.apiAddr+"/api/files?path=/foo/upload/uploaded.csv"); len(got["files"].([]any)) != 1 {
+		t.Errorf("the files API = %v, want /foo/upload/uploaded.csv", got)
+	}
+}
+
 func TestServeIgnoresMountedKeysInTheLoopbackProfile(t *testing.T) {
 	homes := t.TempDir()
 	withMountedHomeDir(t, homes)

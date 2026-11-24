@@ -23,6 +23,9 @@ type handler struct {
 	// usage counts the whole run, so it takes paths from there.
 	base string
 
+	// owner, if not nil, is given what the session creates.
+	owner *Owner
+
 	// perm is the permissions the OPEN or MKDIR being served asks for
 	// whatever it creates, which pkg/sftp loses on the way to the handler.
 	// The relay sets it before passing such a request on, and passes one
@@ -79,17 +82,29 @@ func (h *handler) openFile(r *sftp.Request) (*file, error) {
 	}
 	// An open that cannot write holds back no other change, unless it
 	// creates or truncates the file.
+	creating := false
 	if pflags.Write || flag&(os.O_CREATE|os.O_TRUNC) != 0 {
 		defer h.changing(r.Filepath)()
 		if flag&os.O_CREATE != 0 {
 			if limit := h.usage.limitOnCreate(h.shared(r.Filepath)); limit != nil {
 				return nil, h.usage.refuse(r.Filepath, limit)
 			}
+			// Every other change waits, so the file cannot appear between
+			// this check and the open.
+			_, err := h.root.Lstat(rootName(r.Filepath))
+			creating = errors.Is(err, fs.ErrNotExist)
 		}
 	}
 	f, err := h.open(r.Filepath, flag, h.perm)
 	if err != nil {
 		return nil, err
+	}
+	if creating && h.owner != nil {
+		if err := f.Chown(h.owner.UID, h.owner.GID); err != nil {
+			f.Close()
+			h.usage.closeHandle()
+			return nil, statusError(err)
+		}
 	}
 	if !pflags.Write {
 		return &file{f: f, usage: h.usage}, nil
@@ -137,13 +152,21 @@ func (h *handler) Filecmd(r *sftp.Request) error {
 		if limit := h.usage.limitOnCreate(h.shared(r.Filepath)); limit != nil {
 			return h.usage.refuse(r.Filepath, limit)
 		}
-		return statusError(h.root.Mkdir(name, h.perm))
+		return statusError(h.mkdir(name))
 	case "Rmdir":
 		return h.rmdir(name)
 	case "Remove":
 		return h.remove(name)
 	}
 	return errOpUnsupported
+}
+
+// mkdir makes the directory name and gives it to the owner, if any.
+func (h *handler) mkdir(name string) error {
+	if err := h.root.Mkdir(name, h.perm); err != nil || h.owner == nil {
+		return err
+	}
+	return h.root.Lchown(name, h.owner.UID, h.owner.GID)
 }
 
 func (h *handler) PosixRename(r *sftp.Request) error {

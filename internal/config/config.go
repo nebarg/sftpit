@@ -112,8 +112,18 @@ type Config struct {
 	DefaultCredentials bool
 
 	// Folders are the folders every run starts with besides the users'
-	// homes, as absolute SFTP paths.
-	Folders []string
+	// homes.
+	Folders []Folder
+
+	// HomeDir is the host directory that every run serves as its files, in
+	// place of a copy of the seed, and whose files resets leave as they
+	// are. It is set when folders are mounted among the homes of the
+	// container profile, and is "" otherwise.
+	HomeDir string
+
+	// Owners are the owners of what each user creates, by name, while
+	// HomeDir is served: those of the users given in the atmoz/sftp form.
+	Owners map[string]backend.Owner
 
 	// Policy is what clients may do, whatever faults a run injects.
 	Policy Policy
@@ -128,6 +138,15 @@ type Config struct {
 
 	// Warnings describe problems that do not prevent sftpit from starting.
 	Warnings []string
+}
+
+// Folder is a folder that every run starts with.
+type Folder struct {
+	// Path is the folder's absolute SFTP path.
+	Path string
+
+	// Owner, if not nil, is given the folder when a run makes it.
+	Owner *backend.Owner
 }
 
 // Options are the command-line settings. They take precedence over the
@@ -192,6 +211,15 @@ type Options struct {
 	// in the atmoz/sftp form, whose .ssh/keys/*.pub files are that user's
 	// login keys, the way the image has them mounted. "" has none.
 	MountedHomeDir string
+
+	// MountTable lists the mounts, in the format of /proc/self/mountinfo.
+	// When one is in MountedHomeDir, other than login keys, every run
+	// serves MountedHomeDir itself. "" lists none.
+	MountTable string
+
+	// UID is the user ID sftpit runs as. Only as root, 0, can it give what
+	// each user creates in a served MountedHomeDir to their uid and gid.
+	UID int
 }
 
 type fileConfig struct {
@@ -368,7 +396,11 @@ func read(opts Options) (*reading, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Users, cfg.Folders, err = withListed(cfg.Users, listed, opts.MountedHomeDir); err != nil {
+	homes, err := serveMountedHomes(cfg, opts, listed)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Users, cfg.Folders, err = withListed(cfg.Users, listed, opts.MountedHomeDir, homes, cfg.Owners); err != nil {
 		return nil, err
 	}
 	if len(cfg.Users) == 0 {
@@ -384,6 +416,30 @@ func read(opts Options) (*reading, error) {
 	}
 	cfg.Scenario = opts.Scenario
 	return &reading{cfg: cfg, file: f, dir: dir, envFiles: envFiles, secrets: secrets}, nil
+}
+
+// serveMountedHomes sets cfg to serve the mounted home directory itself, if
+// folders are mounted in it, with the owners of the listed users if sftpit
+// runs as root, or else a warning that they have none. It returns
+// the SFTP path of the directory that holds the listed users' homes.
+func serveMountedHomes(cfg *Config, opts Options, listed []listedUser) (string, error) {
+	if opts.MountTable == "" || opts.MountedHomeDir == "" {
+		return "/home", nil
+	}
+	mounted, err := mountedWithin(opts.MountTable, opts.MountedHomeDir)
+	if err != nil || !mounted {
+		return "/home", err
+	}
+	if cfg.SeedDir != "" {
+		return "", fmt.Errorf("seed_dir can't be used with folders mounted in %s, whose files every run serves as they are", opts.MountedHomeDir)
+	}
+	cfg.HomeDir = opts.MountedHomeDir
+	if opts.UID == 0 {
+		cfg.Owners = listedOwners(listed)
+	} else {
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("not running as root, so what clients create in %s belongs to uid %d, not to each user's uid", cfg.HomeDir, opts.UID))
+	}
+	return "/", nil
 }
 
 // readFile returns the configuration file name as decoded, or an empty one

@@ -185,7 +185,7 @@ func TestLimitsCountOpenFileHandlesAcrossSessions(t *testing.T) {
 	dir := t.TempDir()
 	writeTree(t, dir, map[string]string{"a": "data"})
 	e := newBackendIn(t, dir, backend.Options{Limits: tight, Logger: slog.New(slog.DiscardHandler)})
-	conn := e.Open("/", "")
+	conn := e.Open("/", "", nil)
 	first, err := sftp.NewClientPipe(conn, conn)
 	if err != nil {
 		t.Fatalf("NewClientPipe: %v", err)
@@ -325,11 +325,11 @@ func TestMkdirAllCountsEveryDirectory(t *testing.T) {
 	dir := t.TempDir()
 	e := newBackendIn(t, dir, backend.Options{Limits: backend.Limits{MaxFileBytes: 1, MaxTotalBytes: 1, MaxFiles: 2, MaxOpenFiles: 1}})
 	for range 2 {
-		if err := e.MkdirAll("/partners/b"); err != nil {
+		if err := e.MkdirAll("/partners/b", nil); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
 		}
 	}
-	if err := e.MkdirAll("/partners/c"); !errors.Is(err, backend.ErrLimit) || !strings.Contains(err.Error(), "max_files is 2") {
+	if err := e.MkdirAll("/partners/c", nil); !errors.Is(err, backend.ErrLimit) || !strings.Contains(err.Error(), "max_files is 2") {
 		t.Errorf("MkdirAll past the limit = %v, want ErrLimit naming max_files", err)
 	}
 	assertMissing(t, filepath.Join(dir, "partners", "c"))

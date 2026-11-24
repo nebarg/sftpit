@@ -225,9 +225,11 @@ type runRecord struct {
 // runs started.
 var runIDPattern = regexp.MustCompile(`^\d{8}-\d{6}\.\d{3}-[0-9a-f]{4}$`)
 
-// NewRun starts a run with no files, whose random decisions seed fixes, and
-// deletes the oldest runs so that the workspace keeps the newest five.
-func (w *Workspace) NewRun(seed faults.Seed) (*Run, error) {
+// NewRun starts a run whose random decisions seed fixes, and deletes the
+// oldest runs so that the workspace keeps the newest five. Its clients see
+// the host directory files, or, if files is "", a directory of the run's own
+// that starts empty.
+func (w *Workspace) NewRun(seed faults.Seed, files string) (*Run, error) {
 	started := time.Now().UTC()
 	suffix := make([]byte, 2)
 	rand.Read(suffix)
@@ -235,7 +237,13 @@ func (w *Workspace) NewRun(seed faults.Seed) (*Run, error) {
 
 	// Names under the root are slash-separated on every OS.
 	rel := path.Join(runsDir, id)
-	if err := w.root.MkdirAll(path.Join(rel, "fs"), 0o700); err != nil {
+	dir := filepath.Join(w.dir, filepath.FromSlash(rel))
+	if files == "" {
+		files = filepath.Join(dir, "fs")
+		if err := w.root.MkdirAll(path.Join(rel, "fs"), 0o700); err != nil {
+			return nil, fmt.Errorf("runs: create run: %w", err)
+		}
+	} else if err := w.root.MkdirAll(rel, 0o700); err != nil {
 		return nil, fmt.Errorf("runs: create run: %w", err)
 	}
 	record := runRecord{ID: id, Started: started, Seed: seed}
@@ -245,8 +253,7 @@ func (w *Workspace) NewRun(seed faults.Seed) (*Run, error) {
 	if err := w.prune(id); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(w.dir, filepath.FromSlash(rel))
-	return &Run{ID: id, Dir: dir, Files: filepath.Join(dir, "fs"), Started: started, Seed: seed}, nil
+	return &Run{ID: id, Dir: dir, Files: files, Started: started, Seed: seed}, nil
 }
 
 // prune deletes the oldest runs beyond the newest keptRuns, never current.

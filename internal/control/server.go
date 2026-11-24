@@ -36,6 +36,11 @@ type Server struct {
 
 	// Workspace is the directory that holds the runs.
 	Workspace string `json:"workspace"`
+
+	// KeepsFiles reports whether resets leave the files as they are, as
+	// they do while the runs serve a directory in which folders are
+	// mounted, rather than restoring the starting files.
+	KeepsFiles bool `json:"keeps_files"`
 }
 
 // HostKey is one of the server's host keys.

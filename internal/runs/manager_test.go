@@ -14,6 +14,7 @@ import (
 
 	"github.com/pkg/sftp"
 
+	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/faults"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
@@ -70,7 +71,7 @@ func TestResetStartsAFreshRunFromTheSeed(t *testing.T) {
 }
 
 func TestEveryRunStartsWithItsFolders(t *testing.T) {
-	m, addr := startManager(t, Options{Folders: []string{"/upload", "/in/orders"}})
+	m, addr := startManager(t, Options{Folders: []config.Folder{{Path: "/upload"}, {Path: "/in/orders"}}})
 	for _, run := range []string{"the first run", "the run after a reset"} {
 		c, ended := dialSFTP(t, addr)
 		for _, folder := range []string{"/upload", "/in/orders"} {
@@ -88,6 +89,57 @@ func TestEveryRunStartsWithItsFolders(t *testing.T) {
 	}
 }
 
+func TestRunsServeTheFilesDirectoryAndResetsLeaveItAsItIs(t *testing.T) {
+	files := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(files, "foo", "upload", "kept.csv"), "from the host")
+	uid, gid := testutil.OtherOwner(t)
+	owner := backend.Owner{UID: uid, GID: gid}
+	m, addr := startManager(t, Options{
+		FilesDir: files,
+		Server:   sshfront.Config{Users: []sshfront.User{{Name: "foo", Password: testPassword, Home: "/", Root: "/foo"}}},
+		Folders:  []config.Folder{{Path: "/foo/in", Owner: &owner}},
+		Owners:   map[string]backend.Owner{"foo": owner},
+	})
+	first := m.Status().Run
+	if first.Files != files {
+		t.Errorf("the run's files are %s, want %s", first.Files, files)
+	}
+	c, ended := dialSFTPAs(t, addr, "foo")
+	if got := download(t, c, "/upload/kept.csv"); got != "from the host" {
+		t.Errorf("kept.csv holds %q, want the host's file", got)
+	}
+	upload(t, c, "/upload/new.csv", "uploaded")
+
+	if _, err := m.Reset(t.Context()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	_ = testutil.Receive(t, ended)
+	for _, name := range []string{"foo/upload/new.csv", "foo/in"} {
+		if gotUID, gotGID := testutil.OwnerOf(t, filepath.Join(files, name)); gotUID != uid || gotGID != gid {
+			t.Errorf("%s is owned by %d:%d, want %d:%d", name, gotUID, gotGID, uid, gid)
+		}
+	}
+	c, _ = dialSFTPAs(t, addr, "foo")
+	if got := download(t, c, "/upload/new.csv"); got != "uploaded" {
+		t.Errorf("after a reset new.csv holds %q, want the upload kept", got)
+	}
+	if _, err := os.Stat(filepath.Join(first.Dir, "fs")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the run has files of its own besides the files directory (%v)", err)
+	}
+}
+
+func TestStartRefusesASeedAlongWithAFilesDirectory(t *testing.T) {
+	w, err := OpenWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenWorkspace: %v", err)
+	}
+	t.Cleanup(func() { w.Close() })
+	_, err = Start(w, Options{SeedDir: t.TempDir(), FilesDir: t.TempDir()})
+	if want := "runs: a seed cannot be restored into the files directory, whose files every run serves as they are"; err == nil || err.Error() != want {
+		t.Errorf("Start error = %v, want %q", err, want)
+	}
+}
+
 func TestEachConfinedUserHasHomeAndFoldersOfTheirOwn(t *testing.T) {
 	users := []sshfront.User{
 		{Name: testUser, Password: testPassword, Home: "/"},
@@ -96,7 +148,7 @@ func TestEachConfinedUserHasHomeAndFoldersOfTheirOwn(t *testing.T) {
 	}
 	m, addr := startManager(t, Options{
 		Server:  sshfront.Config{Users: users},
-		Folders: []string{"/home/foo/upload", "/home/bar/upload", "/home/bar/in/orders"},
+		Folders: []config.Folder{{Path: "/home/foo/upload"}, {Path: "/home/bar/upload"}, {Path: "/home/bar/in/orders"}},
 	})
 	for _, run := range []string{"the first run", "the run after a reset"} {
 		foo, fooEnded := dialSFTPAs(t, addr, "foo")

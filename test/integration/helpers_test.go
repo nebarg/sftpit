@@ -142,7 +142,7 @@ func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits
 			tb.Errorf("close the workspace: %v", err)
 		}
 	})
-	run, err := workspace.NewRun(0)
+	run, err := workspace.NewRun(0, "")
 	if err != nil {
 		tb.Fatalf("NewRun: %v", err)
 	}
@@ -158,13 +158,13 @@ func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits
 	}
 
 	handler := func(_ context.Context, conn *sshfront.Conn, channel io.ReadWriteCloser) error {
-		return embedded.Serve(channel, conn.Home(), conn.Root())
+		return embedded.Serve(channel, conn.Home(), conn.Root(), nil)
 	}
 	if via == proxied {
 		if opts.Logger == nil {
 			opts.Logger = logger
 		}
-		handler = runs.Handler(embedded, nil, config.Policy{}, opts)
+		handler = runs.Handler(embedded, nil, config.Policy{}, nil, opts)
 	}
 	var sessions sync.WaitGroup
 	s := &server{files: run.Files, wait: sessions.Wait}

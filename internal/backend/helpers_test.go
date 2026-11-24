@@ -51,7 +51,20 @@ func newClient(t *testing.T, e *backend.Embedded, home string) *sftp.Client {
 // confined, which is "" for one that reaches the whole tree.
 func newConfinedClient(t *testing.T, e *backend.Embedded, home, confined string) *sftp.Client {
 	t.Helper()
-	conn := e.Open(home, confined)
+	return clientOf(t, e.Open(home, confined, nil))
+}
+
+// newOwnedClient returns a client of a session that reaches the whole tree
+// and gives what it creates to owner.
+func newOwnedClient(t *testing.T, e *backend.Embedded, owner *backend.Owner) *sftp.Client {
+	t.Helper()
+	return clientOf(t, e.Open("/", "", owner))
+}
+
+// clientOf returns a client of the session on conn, which it closes when the
+// test ends.
+func clientOf(t *testing.T, conn io.ReadWriteCloser) *sftp.Client {
+	t.Helper()
 	c, err := sftp.NewClientPipe(conn, conn, sftp.UseConcurrentWrites(true))
 	if err != nil {
 		t.Fatalf("NewClientPipe: %v", err)
@@ -123,7 +136,7 @@ func (s *rawSession) handle(p sftpwire.Packet) string {
 
 func startRaw(t *testing.T, e *backend.Embedded) *rawSession {
 	t.Helper()
-	conn := e.Open("/", "")
+	conn := e.Open("/", "", nil)
 	t.Cleanup(func() { conn.Close() })
 	s := &rawSession{t: t, conn: conn, in: bufio.NewReader(conn)}
 	if _, err := conn.Write(sftpwire.AppendInit(nil, sftpwire.Init{Version: 3})); err != nil {

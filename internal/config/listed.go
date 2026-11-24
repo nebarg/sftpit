@@ -8,10 +8,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
@@ -24,6 +26,9 @@ const usersEnv = "SFTP_USERS"
 // written for that image declares its users to sftpit unchanged.
 type listedUser struct {
 	name, password string
+
+	// uid and gid are the IDs given, or nil.
+	uid, gid *int
 
 	// folders are the folders to make for the user, as absolute SFTP
 	// paths.
@@ -48,10 +53,15 @@ func parseListedUser(entry string) (listedUser, error) {
 	if len(rest) > 3 {
 		return listedUser{}, fmt.Errorf("user %s: there is nothing to give after the folders", u.name)
 	}
-	// sftpit has no owners, so the IDs are checked and then unused.
-	for i, id := range rest[:min(len(rest), 2)] {
-		if strings.Trim(id, "0123456789") != "" {
-			return listedUser{}, fmt.Errorf("user %s: %s %q is not a number", u.name, []string{"uid", "gid"}[i], id)
+	var err error
+	if len(rest) > 0 {
+		if u.uid, err = parseID(u.name, "uid", rest[0]); err != nil {
+			return listedUser{}, err
+		}
+	}
+	if len(rest) > 1 {
+		if u.gid, err = parseID(u.name, "gid", rest[1]); err != nil {
+			return listedUser{}, err
 		}
 	}
 	if len(rest) == 3 {
@@ -65,6 +75,22 @@ func parseListedUser(entry string) (listedUser, error) {
 		}
 	}
 	return u, nil
+}
+
+// parseID parses id, the user's uid or gid as setting names it, or returns
+// nil for "", which leaves it unset.
+func parseID(user, setting, id string) (*int, error) {
+	if id == "" {
+		return nil, nil
+	}
+	if strings.Trim(id, "0123456789") != "" {
+		return nil, fmt.Errorf("user %s: %s %q is not a number", user, setting, id)
+	}
+	n, err := strconv.ParseUint(id, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("user %s: %s %q is too large", user, setting, id)
+	}
+	return new(int(n)), nil
 }
 
 // listedUsers returns the users listed in file, one to a line, if it
@@ -125,17 +151,49 @@ func readUsersFile(name string) ([]listedUser, error) {
 	return users, nil
 }
 
-// listedHome returns the directory of the user called name in the run's
-// files, as the atmoz/sftp image lays it out. The user sees it as /.
-func listedHome(name string) string { return path.Join("/home", name) }
+// usersGroup is the ID of the users group, which the atmoz/sftp image gives
+// a user who has no gid, and every folder it makes for a user.
+const usersGroup = 100
+
+// The user IDs from which useradd picks one for a user who has no uid, in
+// the atmoz/sftp image.
+const (
+	firstPickedUID = 1000
+	lastPickedUID  = 60000
+)
+
+// listedOwners returns the owner of what each of listed creates, by name, as
+// the atmoz/sftp image sets them up: the uid given, or else one more than
+// the highest from 1000 to 60000 given or picked for an earlier user, or
+// 1000, and the gid given, or else the users group.
+func listedOwners(listed []listedUser) map[string]backend.Owner {
+	owners := make(map[string]backend.Owner, len(listed))
+	highest := firstPickedUID - 1
+	for _, l := range listed {
+		o := backend.Owner{UID: highest + 1, GID: usersGroup}
+		if l.uid != nil {
+			o.UID = *l.uid
+		}
+		if l.gid != nil {
+			o.GID = *l.gid
+		}
+		if o.UID >= firstPickedUID && o.UID <= lastPickedUID {
+			highest = max(highest, o.UID)
+		}
+		owners[l.name] = o
+	}
+	return owners
+}
 
 // withListed returns users with each of listed added, confined to a home of
-// its own and starting at its /, and the folders to make for them, inside
-// those homes. Each user's keys are the *.pub files in
-// keysDir/<name>/.ssh/keys, unless keysDir is "". It refuses a name given
-// more than once and a user who has neither a password nor a key.
-func withListed(users []sshfront.User, listed []listedUser, keysDir string) ([]sshfront.User, []string, error) {
-	var folders []string
+// its own at homes/<name> and starting at its /, and the folders to make
+// for them, inside those homes. A user with an owner in owners has its
+// folders given to its uid and the users group, as the atmoz/sftp image
+// does. Each user's keys are the *.pub files in keysDir/<name>/.ssh/keys,
+// unless keysDir is "". It refuses a name given more than once and a user
+// who has neither a password nor a key.
+func withListed(users []sshfront.User, listed []listedUser, keysDir, homes string, owners map[string]backend.Owner) ([]sshfront.User, []Folder, error) {
+	var folders []Folder
 	for _, l := range listed {
 		if slices.ContainsFunc(users, func(u sshfront.User) bool { return u.Name == l.name }) {
 			return nil, nil, fmt.Errorf("user %s is given more than once", l.name)
@@ -153,10 +211,14 @@ func withListed(users []sshfront.User, listed []listedUser, keysDir string) ([]s
 			}
 			return nil, nil, fmt.Errorf("user %s: give a password, or mount a public key file ending in .pub in %s", l.name, mountedKeysDir(keysDir, l.name))
 		}
-		root := listedHome(l.name)
+		root := path.Join(homes, l.name)
 		users = append(users, sshfront.User{Name: l.name, Password: l.password, AuthorizedKeys: keys, Home: "/", Root: root})
 		for _, folder := range l.folders {
-			folders = append(folders, path.Join(root, folder))
+			f := Folder{Path: path.Join(root, folder)}
+			if o, ok := owners[l.name]; ok {
+				f.Owner = &backend.Owner{UID: o.UID, GID: usersGroup}
+			}
+			folders = append(folders, f)
 		}
 	}
 	return users, folders, nil

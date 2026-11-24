@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 	userConfigDir = func() (string, error) { return dir, nil }
 	containerHostKeyDir = filepath.Join(dir, "no-mounted-host-keys")
 	containerHomeDir = filepath.Join(dir, "no-mounted-homes")
+	containerMountTable = filepath.Join(dir, "no-mount-table")
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -206,6 +207,16 @@ func withMountedHomeDir(t *testing.T, dir string) {
 	previous := containerHomeDir
 	containerHomeDir = dir
 	t.Cleanup(func() { containerHomeDir = previous })
+}
+
+// withMountTable makes the container profile's mount table one that lists a
+// mount at mountPoint, for the test.
+func withMountTable(t *testing.T, mountPoint string) {
+	t.Helper()
+	table := testutil.WriteFile(t, filepath.Join(t.TempDir(), "mountinfo"), "1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 /src "+mountPoint+" rw - ext4 /dev/vda1 rw\n")
+	previous := containerMountTable
+	containerMountTable = table
+	t.Cleanup(func() { containerMountTable = previous })
 }
 
 // withMountedHostKeyDir makes dir the container profile's host key

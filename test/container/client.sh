@@ -4,7 +4,11 @@
 # SFTP on sftpit:22. With the fault "Uploads stop partway" on for the
 # first upload, the first upload fails part way and the retry succeeds.
 # Then checks that the user foo of the service listed logs in with the key
-# mounted for it, and not without.
+# mounted for it, and not without, and that the user bar of the service
+# mounted writes to the folder mounted in their home and keeps what they
+# wrote across a reset. The owners are checked in bar's folder in, which is
+# in the container's own file system, since a folder mounted from macOS shows
+# every file as root's, whatever owner the container gives it.
 set -eu
 
 api=http://sftpit:8122/api
@@ -63,3 +67,27 @@ ok 'foo cannot log in without a key'
 curl --silent --show-error --insecure --user foo: --key /keys/id --pubkey /keys/id.pub sftp://listed:22/ >/dev/null ||
 	fail 'foo could not log in with the mounted key'
 ok 'foo logs in with the mounted key'
+
+await mounted
+bar='--insecure --user bar:pass'
+printf report >/tmp/report.csv
+# shellcheck disable=SC2086
+curl --silent --show-error $bar --upload-file /tmp/report.csv sftp://mounted:22/upload/report.csv ||
+	fail 'bar could not upload to the mounted folder'
+ok 'bar uploads to the mounted folder'
+control --request POST http://mounted:8122/api/reset >/dev/null || fail 'the reset failed'
+# shellcheck disable=SC2086
+[ "$(curl --silent --show-error $bar sftp://mounted:22/upload/report.csv)" = report ] ||
+	fail 'the upload is gone after a reset'
+ok 'the upload is kept across a reset'
+# shellcheck disable=SC2086
+curl --silent --show-error $bar sftp://mounted:22/ | grep -Eq '^d.* 1001 +100 .* in$' ||
+	fail "bar's folder in does not belong to uid 1001 and group 100: $(curl --silent $bar sftp://mounted:22/)"
+ok "bar's folder in belongs to uid 1001 and group 100"
+# shellcheck disable=SC2086
+curl --silent --show-error $bar --upload-file /tmp/report.csv sftp://mounted:22/in/report.csv ||
+	fail 'bar could not upload to the folder in'
+# shellcheck disable=SC2086
+curl --silent --show-error $bar sftp://mounted:22/in/ | grep -Eq '^-.* 1001 +100 .* report\.csv$' ||
+	fail "the upload does not belong to uid 1001 and group 100: $(curl --silent $bar sftp://mounted:22/in/)"
+ok 'the upload belongs to uid 1001 and group 100'

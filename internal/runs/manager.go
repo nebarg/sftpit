@@ -35,8 +35,18 @@ type Options struct {
 	// "" for none.
 	SeedDir string
 
-	// Folders are folders to make in every run, as absolute SFTP paths.
-	Folders []string
+	// FilesDir is a host directory that every run serves as its files, in
+	// place of a copy of the seed, and whose files resets leave as they
+	// are, or "" for none. It cannot be set along with SeedDir.
+	FilesDir string
+
+	// Folders are folders to make in every run, along with any of their
+	// parents that are missing.
+	Folders []config.Folder
+
+	// Owners are the owners of what each user creates, by name. A user
+	// without one leaves what it creates to the user sftpit runs as.
+	Owners map[string]backend.Owner
 
 	// Limits bound each run's files and the handles open on them.
 	Limits backend.Limits
@@ -127,10 +137,13 @@ func (a *activeRun) stopTimers() {
 }
 
 // Start snapshots the seed in the workspace w and starts the first run,
-// whose files are restored from the snapshot, and returns a Manager serving
-// it. The caller serves the Manager's Server on its listeners, and closes
-// the Manager to stop.
+// whose files are restored from the snapshot, or are opts.FilesDir, and
+// returns a Manager serving it. The caller serves the Manager's Server on
+// its listeners, and closes the Manager to stop.
 func Start(w *Workspace, opts Options) (*Manager, error) {
+	if opts.FilesDir != "" && opts.SeedDir != "" {
+		return nil, errors.New("runs: a seed cannot be restored into the files directory, whose files every run serves as they are")
+	}
 	logger := cmp.Or(opts.Logger, slog.Default())
 	fixtures, err := w.snapshotSeed(opts.SeedDir)
 	if err != nil {
@@ -177,7 +190,8 @@ func (m *Manager) Close() error {
 // does, along with the run's timers, and waits until every session has
 // finished, so that no client of the run can still change its files, or
 // until ctx is done. The next run's files are restored from the seed
-// snapshot. Reset returns the status of the run it started, as Status gives
+// snapshot, unless the runs serve Options.FilesDir, which they leave as it
+// is. Reset returns the status of the run it started, as Status gives
 // it, before another reset can start. If anything fails once admission is
 // closed, admission stays closed and Status reports the run unavailable until
 // a reset succeeds. A reset that begins after Close has been called, or that
@@ -324,10 +338,11 @@ func (m *Manager) Status() Status {
 }
 
 // begin starts a run in the workspace, with no faults, its files restored
-// from the seed snapshot and a home directory for each user. Each run draws
-// a fresh seed for its random decisions.
+// from the seed snapshot or those of Options.FilesDir, and a home directory
+// for each user and the folders made in it. Each run draws a fresh seed for
+// its random decisions.
 func (m *Manager) begin() (_ *activeRun, err error) {
-	run, err := m.workspace.NewRun(faults.RandomSeed())
+	run, err := m.workspace.NewRun(faults.RandomSeed(), m.opts.FilesDir)
 	if err != nil {
 		return nil, err
 	}
@@ -351,13 +366,13 @@ func (m *Manager) begin() (_ *activeRun, err error) {
 	}
 	for _, u := range m.opts.Server.Users {
 		home := path.Join(u.Root, u.Home)
-		if err := embedded.MkdirAll(home); err != nil {
+		if err := embedded.MkdirAll(home, nil); err != nil {
 			return nil, fmt.Errorf("runs: create home %s for %s: %w", home, u.Name, err)
 		}
 	}
 	for _, folder := range m.opts.Folders {
-		if err := embedded.MkdirAll(folder); err != nil {
-			return nil, fmt.Errorf("runs: create folder %s: %w", folder, err)
+		if err := embedded.MkdirAll(folder.Path, folder.Owner); err != nil {
+			return nil, fmt.Errorf("runs: create folder %s: %w", folder.Path, err)
 		}
 	}
 
@@ -372,7 +387,7 @@ func (m *Manager) begin() (_ *activeRun, err error) {
 		root:    root,
 		rules:   rules,
 		events:  rec,
-		handler: Handler(embedded, rules, m.opts.Policy, sftpproxy.Options{ReplyOrder: m.opts.ReplyOrder, Logger: m.logger, Record: rec.Record}),
+		handler: Handler(embedded, rules, m.opts.Policy, m.opts.Owners, sftpproxy.Options{ReplyOrder: m.opts.ReplyOrder, Logger: m.logger, Record: rec.Record}),
 		hooks:   connectionHooks(rules, m.logger, rec.Record),
 	}, nil
 }

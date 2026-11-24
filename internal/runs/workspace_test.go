@@ -99,7 +99,7 @@ func TestTempWorkspaceIsDeletedOnClose(t *testing.T) {
 	if !w.Temporary() {
 		t.Error("Temporary() = false for a temporary workspace")
 	}
-	if _, err := w.NewRun(0); err != nil {
+	if _, err := w.NewRun(0, ""); err != nil {
 		t.Fatalf("NewRun: %v", err)
 	}
 	closeWorkspace(t, w)
@@ -112,7 +112,7 @@ func TestRunsWithReadOnlyDirectoriesAreStillDeleted(t *testing.T) {
 	// A client can leave a directory that cannot be written or listed.
 	leaveLockedDirectory := func(t *testing.T, w *runs.Workspace) {
 		t.Helper()
-		r, err := w.NewRun(0)
+		r, err := w.NewRun(0, "")
 		if err != nil {
 			t.Fatalf("NewRun: %v", err)
 		}
@@ -146,7 +146,7 @@ func TestRunsWithReadOnlyDirectoriesAreStillDeleted(t *testing.T) {
 		leaveLockedDirectory(t, w)
 		for range 5 {
 			time.Sleep(2 * time.Millisecond)
-			if _, err := w.NewRun(0); err != nil {
+			if _, err := w.NewRun(0, ""); err != nil {
 				t.Fatalf("NewRun once the run with the locked directory is the oldest of six: %v", err)
 			}
 		}
@@ -172,7 +172,7 @@ func TestNewRunKeepsTheNewestFiveRuns(t *testing.T) {
 	for range 7 {
 		// Runs started in the same millisecond have no order.
 		time.Sleep(2 * time.Millisecond)
-		r, err := w.NewRun(0)
+		r, err := w.NewRun(0, "")
 		if err != nil {
 			t.Fatalf("NewRun: %v", err)
 		}
@@ -206,7 +206,7 @@ func TestNewRunRecordsItsSeed(t *testing.T) {
 	w := openWorkspace(t, t.TempDir())
 	defer closeWorkspace(t, w)
 	for _, seed := range []faults.Seed{0, 12, 4294967295} {
-		r, err := w.NewRun(seed)
+		r, err := w.NewRun(seed, "")
 		if err != nil {
 			t.Fatalf("NewRun: %v", err)
 		}

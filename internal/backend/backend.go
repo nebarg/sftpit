@@ -5,7 +5,8 @@
 // Requests behave as they do in OpenSSH's sftp-server: a standard rename
 // refuses an existing target while posix-rename replaces it, appends ignore
 // the client's offset, and errors map to the same statuses and messages.
-// Links are unsupported, and ownership cannot be changed. A request on an
+// Links are unsupported, and ownership cannot be changed, though a session
+// can give what it creates to an Owner. A request on an
 // open handle other than a READ or WRITE acts on the path the handle was
 // opened at, so it does not follow a file renamed while the handle is open.
 //
@@ -19,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -49,6 +51,10 @@ type Embedded struct {
 	usage *usage
 }
 
+// Owner is the user and group that a session gives the files and
+// directories it creates, as they would be if that user had made them.
+type Owner struct{ UID, GID int }
+
 // Options configure an Embedded backend.
 type Options struct {
 	// Limits bound the files and the handles open on them.
@@ -77,14 +83,15 @@ func New(root *os.Root, opts Options) (*Embedded, error) {
 // Serve serves one SFTP session on rw until the client ends it or rw fails,
 // resolving relative paths against home. If confined is not empty, the
 // session sees that directory as its "/" and reaches nothing outside it, and
-// home is a path in that view. It returns nil when the session ends
-// normally, and an error at once if confined is missing.
+// home is a path in that view. If owner is not nil, the session gives what
+// it creates to owner. It returns nil when the session ends normally, and an
+// error at once if confined is missing.
 //
 // Requests are processed one at a time, in the order they arrive, as in
 // OpenSSH's sftp-server. pkg/sftp alone would run reads and writes on several
 // workers, so appends could land out of order and a write could race a later
 // request on the same file.
-func (e *Embedded) Serve(rw io.ReadWriter, home, confined string) error {
+func (e *Embedded) Serve(rw io.ReadWriter, home, confined string, owner *Owner) error {
 	root := e.root
 	if confined != "" {
 		sub, err := e.root.OpenRoot(rootName(confined))
@@ -94,7 +101,7 @@ func (e *Embedded) Serve(rw io.ReadWriter, home, confined string) error {
 		defer sub.Close()
 		root = sub
 	}
-	h := &handler{root: root, usage: e.usage, base: path.Join("/", confined)}
+	h := &handler{root: root, usage: e.usage, base: path.Join("/", confined), owner: owner}
 	conn, serverEnd := net.Pipe()
 	srv := sftp.NewRequestServer(serverEnd,
 		sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h},
@@ -125,11 +132,11 @@ func isEndOfStream(err error) bool {
 // of it, for a session as Serve describes. Closing that end ends the session
 // and waits for the backend to finish with it, returning any error the
 // session ended with.
-func (e *Embedded) Open(home, confined string) io.ReadWriteCloser {
+func (e *Embedded) Open(home, confined string, owner *Owner) io.ReadWriteCloser {
 	client, server := net.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		done <- e.Serve(server, home, confined)
+		done <- e.Serve(server, home, confined, owner)
 		server.Close()
 	}()
 	return &session{Conn: client, close: sync.OnceValue(func() error {
@@ -139,12 +146,21 @@ func (e *Embedded) Open(home, confined string) io.ReadWriteCloser {
 }
 
 // MkdirAll creates the directory at the clean virtual path dir, along with
-// any missing parents, unless that would take the files past a limit.
-func (e *Embedded) MkdirAll(dir string) error {
+// any missing parents, unless that would take the files past a limit. If
+// owner is not nil and dir is missing, dir is given to owner once made, but
+// the parents it makes are not.
+func (e *Embedded) MkdirAll(dir string, owner *Owner) error {
+	_, err := e.root.Stat(rootName(dir))
+	missing := errors.Is(err, fs.ErrNotExist)
 	var parent string
 	for segment := range strings.SplitSeq(strings.TrimPrefix(dir, "/"), "/") {
 		parent = path.Join("/", parent, segment)
 		if err := e.mkdir(parent); err != nil {
+			return fmt.Errorf("backend: %w", err)
+		}
+	}
+	if owner != nil && missing {
+		if err := e.root.Lchown(rootName(dir), owner.UID, owner.GID); err != nil {
 			return fmt.Errorf("backend: %w", err)
 		}
 	}

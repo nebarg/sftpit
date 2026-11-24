@@ -1,14 +1,17 @@
 # Added to examples/compose/docker-compose.yml by check.sh: a stand-in for an
-# application, which runs client.sh with curl, whose SFTP is libssh2's, and
-# a second sftpit with a user given in the atmoz/sftp image's form, whose key
-# is mounted as that image expects. check.sh makes the key pair in
-# SFTPIT_KEYS_DIR. Paths are relative to examples/compose.
+# application, which runs client.sh with curl, whose SFTP is libssh2's; a
+# second sftpit with a user given in the atmoz/sftp image's form, whose key
+# is mounted as that image expects; and a third with a host folder mounted
+# in a user's home, as that image's README mounts one. check.sh makes the key
+# pair in SFTPIT_KEYS_DIR and the folder SFTPIT_UPLOAD_DIR. Paths are
+# relative to examples/compose.
 services:
   client:
     image: 'curlimages/curl:8.11.1'
     depends_on:
       - sftpit
       - listed
+      - mounted
     entrypoint: ['/bin/sh', '/check/client.sh']
     volumes:
       - '../../test/container:/check:ro'
@@ -18,3 +21,8 @@ services:
     command: ['--control-host', 'listed', 'foo::1001']
     volumes:
       - '${SFTPIT_KEYS_DIR}/id.pub:/home/foo/.ssh/keys/id.pub:ro'
+  mounted:
+    image: 'sftpit:local'
+    command: ['--control-host', 'mounted', 'bar:pass:1001::upload,in']
+    volumes:
+      - '${SFTPIT_UPLOAD_DIR}:/home/bar/upload'

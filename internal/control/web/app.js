@@ -145,6 +145,10 @@ function showServer(server) {
   for (const field of document.querySelectorAll(".user-field")) {
     field.hidden = server.users.length < 2;
   }
+  if (server.keeps_files) {
+    show($("files-lead"), "The files clients see. Folders are mounted in them, so Start again turns every fault off and leaves the files as they are.");
+    show($("reset-hint"), "Turns every fault off. The files stay as they are, since folders are mounted in them.");
+  }
 }
 
 // --- Faults ---
@@ -671,7 +675,7 @@ function fileRow({ file, depth, name }) {
   let tag = null;
   if (file.seed === "changed") {
     tag = el("span", { class: "tag changed" }, "changed");
-  } else if (!dir && file.seed === undefined) {
+  } else if (!dir && file.seed === undefined && !state.server.keeps_files) {
     tag = el("span", { class: "tag new" }, "new");
   }
   const changed = new Date(file.mtime);
@@ -687,7 +691,8 @@ function fileRow({ file, depth, name }) {
 }
 
 async function startAgain() {
-  if (!confirm("Turn every fault off, delete what clients wrote and restore the starting files? Connected clients are disconnected.")) {
+  const files = state.server.keeps_files ? " and leave the files as they are" : ", delete what clients wrote and restore the starting files";
+  if (!confirm(`Turn every fault off${files}? Connected clients are disconnected.`)) {
     return;
   }
   try {
