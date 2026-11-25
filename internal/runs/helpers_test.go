@@ -17,6 +17,7 @@ import (
 
 	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
+	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/faults"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
 	"github.com/nebarg/sftpit/internal/sftpwire"
@@ -35,11 +36,7 @@ const (
 // timers alone can run in a synctest bubble.
 func newManager(t *testing.T, opts Options) *Manager {
 	t.Helper()
-	w, err := OpenWorkspace(t.TempDir())
-	if err != nil {
-		t.Fatalf("OpenWorkspace: %v", err)
-	}
-	t.Cleanup(func() { w.Close() })
+	w := tempWorkspace(t)
 	opts.Server.HostKeys = []ssh.Signer{newHostKey(t)}
 	if opts.Server.Users == nil {
 		opts.Server.Users = []sshfront.User{{Name: testUser, Password: testPassword, Home: "/"}}
@@ -252,4 +249,15 @@ func awaitRefused(t *testing.T, addr string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// startSeed returns the seed of the current run's random decisions, as its
+// first event records it.
+func startSeed(t *testing.T, m *Manager) string {
+	t.Helper()
+	first := m.Events().Events().Events[0]
+	if first.Kind != events.RunStarted || first.Run == nil {
+		t.Fatalf("the first event is %+v, want the run's start", first)
+	}
+	return first.Run.Seed
 }

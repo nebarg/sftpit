@@ -18,7 +18,6 @@ func TestEachRunRecordsItsEvents(t *testing.T) {
 	deny := faults.Rule{ID: "deny", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Fail{Status: sftpwire.StatusPermissionDenied}}
 	m, addr := startManager(t, Options{})
 	withRules(t, m, deny)
-	first := m.Status().Run.ID
 	rec := m.Events()
 	conn := dialSSH(t, addr)
 	c, err := sftp.NewClient(conn)
@@ -42,8 +41,8 @@ func TestEachRunRecordsItsEvents(t *testing.T) {
 		t.Fatalf("events are %v, want %v", kinds, want)
 	}
 	started := got[0]
-	if r := started.Run; r == nil || r.ID != first || r.Seed == "" || started.Rules == nil || started.Rules.Revision != 1 {
-		t.Errorf("run_started = %+v, want the run, its seed and its first revision", started)
+	if r := started.Run; r == nil || r.Seed == "" || started.Rules == nil || started.Rules.Revision != 1 {
+		t.Errorf("run_started = %+v, want its seed and its first revision", started)
 	}
 	if r := got[1].Rules; r == nil || r.Revision != 2 || r.Previous != 1 {
 		t.Errorf("rules_changed = %+v, want revision 2, replacing 1", got[1])

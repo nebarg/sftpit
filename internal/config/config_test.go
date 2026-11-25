@@ -35,7 +35,6 @@ func TestLoadPlacesTheHostKeys(t *testing.T) {
 	tests := []struct {
 		name    string
 		server  string
-		dataDir bool
 		userDir string
 		want    func(dir string) string
 	}{
@@ -43,17 +42,12 @@ func TestLoadPlacesTheHostKeys(t *testing.T) {
 		{name: "no setting and no user directory", want: func(string) string { return "" }},
 		{name: "a directory", server: "host_key: ./keys", userDir: userDir, want: func(dir string) string { return filepath.Join(dir, "keys") }},
 		{name: "the workspace", server: "host_key: workspace", userDir: userDir, want: func(string) string { return "" }},
-		{name: "a kept workspace", dataDir: true, userDir: userDir, want: func(string) string { return "" }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), "schema_version: 1\nserver: {"+tt.server+"}\n")
-			opts := Options{ConfigFile: config, LookupEnv: noEnv, UserHostKeyDir: tt.userDir}
-			if tt.dataDir {
-				opts.DataDir = filepath.Join(dir, "sandbox-data")
-			}
-			cfg, err := Load(opts)
+			cfg, err := Load(Options{ConfigFile: config, LookupEnv: noEnv, UserHostKeyDir: tt.userDir})
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -219,46 +213,50 @@ func TestLoadRejectsUnsuitableSeedDirectories(t *testing.T) {
 	}
 }
 
-func TestLoadResolvesTheDataDirectory(t *testing.T) {
+func TestLoadResolvesTheFilesDirectory(t *testing.T) {
 	dir := t.TempDir()
-	config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), "schema_version: 1\nstorage:\n  data_dir: sandbox-data\n")
+	files := filepath.Join(dir, "sftp-files")
+	if err := os.Mkdir(files, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), "schema_version: 1\nstorage:\n  files_dir: sftp-files\n")
 
 	cfg, err := Load(Options{ConfigFile: config, LookupEnv: noEnv})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if want := filepath.Join(dir, "sandbox-data"); cfg.DataDir != want {
-		t.Errorf("DataDir = %q, want %q, which need not exist yet", cfg.DataDir, want)
+	if cfg.FilesDir != files {
+		t.Errorf("FilesDir = %q, want %q", cfg.FilesDir, files)
 	}
 
 	override := t.TempDir()
-	cfg, err = Load(Options{ConfigFile: config, DataDir: override, LookupEnv: noEnv})
+	cfg, err = Load(Options{ConfigFile: config, FilesDir: override, LookupEnv: noEnv})
 	if err != nil {
-		t.Fatalf("Load with --data-dir: %v", err)
+		t.Fatalf("Load with --files-dir: %v", err)
 	}
-	if cfg.DataDir != override {
-		t.Errorf("DataDir = %q, want the flag's %q", cfg.DataDir, override)
+	if cfg.FilesDir != override {
+		t.Errorf("FilesDir = %q, want the flag's %q", cfg.FilesDir, override)
 	}
 }
 
-func TestLoadRejectsUnsuitableDataDirectories(t *testing.T) {
+func TestLoadRejectsUnsuitableFilesDirectories(t *testing.T) {
+	file := testutil.WriteFile(t, filepath.Join(t.TempDir(), "orders.csv"), "data")
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skipf("no home directory: %v", err)
 	}
-	seed := t.TempDir()
 	tests := []struct {
-		dataDir string
-		want    string
+		files, seed, want string
 	}{
-		{dataDir: home, want: "is the filesystem root or the home directory"},
-		{dataDir: string(filepath.Separator), want: "is the filesystem root or the home directory"},
-		{dataDir: seed, want: "is inside seed_dir"},
-		{dataDir: filepath.Join(seed, "sandbox-data"), want: "is inside seed_dir"},
+		{files: filepath.Join(t.TempDir(), "missing"), want: "no such file"},
+		{files: file, want: "is not a directory"},
+		{files: home, want: "is the filesystem root or the home directory"},
+		{files: string(filepath.Separator), want: "is the filesystem root or the home directory"},
+		{files: t.TempDir(), seed: t.TempDir(), want: "seed_dir can't be used with files_dir, which is served as it is"},
 	}
 	for _, tt := range tests {
-		if _, err := Load(Options{DataDir: tt.dataDir, SeedDir: seed, LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("%s: error = %v, want %q", tt.dataDir, err, tt.want)
+		if _, err := Load(Options{FilesDir: tt.files, SeedDir: tt.seed, LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: error = %v, want %q", tt.files, err, tt.want)
 		}
 	}
 }

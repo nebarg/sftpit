@@ -30,7 +30,7 @@ func TestServeWritesAReadyFileWhileItRuns(t *testing.T) {
 	var ready struct {
 		SFTPAddress string `json:"sftp_address"`
 		HTTPAddress string `json:"http_address"`
-		Workspace   string `json:"workspace"`
+		Files       string `json:"files"`
 		HostKeys    []struct {
 			Type        string `json:"type"`
 			Fingerprint string `json:"fingerprint"`
@@ -39,8 +39,8 @@ func TestServeWritesAReadyFileWhileItRuns(t *testing.T) {
 	if err := json.Unmarshal(b, &ready); err != nil {
 		t.Fatalf("the ready file holds %s: %v", b, err)
 	}
-	if ready.SFTPAddress != s.addr || ready.HTTPAddress != s.apiAddr || ready.Workspace != s.workspace {
-		t.Errorf("the ready file holds %s, want the addresses and workspace in the banner:\n%s", b, s.stdout.String())
+	if ready.SFTPAddress != s.addr || ready.HTTPAddress != s.apiAddr || ready.Files != s.files() {
+		t.Errorf("the ready file holds %s, want the addresses and files folder in the banner:\n%s", b, s.stdout.String())
 	}
 	var listed []string
 	for _, key := range ready.HostKeys {

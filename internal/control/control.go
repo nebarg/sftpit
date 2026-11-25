@@ -1,9 +1,9 @@
-// Package control serves sftpit's API over HTTP: the faults of the current
-// run, which can be added, turned on and off and removed, the scenarios,
-// which turn groups of faults on and off and can be saved, what clients did,
-// the run's files, how to connect, the server's status, the release of
-// held requests, and resets that turn every fault off and restore the
-// starting files, unless folders are mounted in them. It serves the dashboard, which uses the API, too.
+// Package control serves sftpit's API over HTTP: the faults, which can be
+// added, turned on and off and removed, the scenarios, which turn groups of
+// faults on and off and can be saved, what clients did, the files, how to
+// connect, the server's status, the release of held requests, and resets
+// that turn every fault off and restore the starting files, unless the
+// files are kept. It serves the dashboard, which uses the API, too.
 //
 // The API answers only requests addressed to a loopback host, or to a host
 // name it is given, such as a compose service's, so a web page cannot reach
@@ -102,10 +102,15 @@ func (a *api) releaseStalls(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, newStatus(a.runs.Status()))
 }
 
-// Status is the reply to a status request or a release of held requests.
+// Status is the reply to a status request or a release of held requests:
+// whether clients can reach the server, when it started or was last reset,
+// how many requests and replies stalls are holding, and how many
+// connections freezes are holding.
 type Status struct {
-	SFTP SFTPStatus `json:"sftp"`
-	Run  RunStatus  `json:"run"`
+	SFTP    SFTPStatus `json:"sftp"`
+	Started time.Time  `json:"started"`
+	Stalled int        `json:"stalled"`
+	Frozen  int        `json:"frozen"`
 }
 
 // SFTPStatus says whether clients can reach the current run.
@@ -115,18 +120,12 @@ type SFTPStatus struct {
 	Error     string     `json:"error,omitempty"`
 }
 
-// RunStatus describes the current run: its ID, how many requests and
-// replies holds are holding, and how many connections freezes are holding.
-type RunStatus struct {
-	ID      string `json:"id"`
-	Stalled int    `json:"stalled"`
-	Frozen  int    `json:"frozen"`
-}
-
 func newStatus(s runs.Status) Status {
 	body := Status{
-		SFTP: SFTPStatus{State: s.State, DownUntil: s.DownUntil.UTC()},
-		Run:  RunStatus{ID: s.Run.ID, Stalled: s.Stalled, Frozen: s.Frozen},
+		SFTP:    SFTPStatus{State: s.State, DownUntil: s.DownUntil.UTC()},
+		Started: s.Started,
+		Stalled: s.Stalled,
+		Frozen:  s.Frozen,
 	}
 	if s.Err != nil {
 		body.SFTP.Error = s.Err.Error()

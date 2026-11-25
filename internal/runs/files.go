@@ -82,7 +82,7 @@ func (m *Manager) OpenFile(name string) (*os.File, error) {
 // openFiles opens the directory of the current run's files. It opens its
 // own root, rather than sharing the run's, which a reset closes.
 func (m *Manager) openFiles() (*os.Root, error) {
-	root, err := os.OpenRoot(m.active().run.Files)
+	root, err := os.OpenRoot(m.files)
 	if err != nil {
 		return nil, fmt.Errorf("runs: open run files: %w", err)
 	}

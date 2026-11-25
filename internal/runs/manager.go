@@ -35,9 +35,10 @@ type Options struct {
 	// "" for none.
 	SeedDir string
 
-	// FilesDir is a host directory that every run serves as its files, in
-	// place of a copy of the seed, and whose files resets leave as they
-	// are, or "" for none. It cannot be set along with SeedDir.
+	// FilesDir is a host directory served as the files, which resets leave
+	// as they are, or "" for files of the workspace's, which each reset
+	// deletes before restoring the seed. It cannot be set along with
+	// SeedDir.
 	FilesDir string
 
 	// Folders are folders to make in every run, along with any of their
@@ -69,12 +70,12 @@ type Options struct {
 	Logger *slog.Logger
 }
 
-// Manager serves the runs of a workspace, one at a time, through an SSH
-// server of its own. Each connection is served by the current run, and a
-// reset ends that run and starts the next. Its methods are safe for
-// concurrent use.
+// Manager serves runs, one at a time, through an SSH server of its own.
+// Each connection is served by the current run, and a reset ends that run
+// and starts the next. Its methods are safe for concurrent use.
 type Manager struct {
 	workspace *Workspace
+	files     string
 	fixtures  *fixtureSnapshot
 	opts      Options
 	logger    *slog.Logger
@@ -110,7 +111,7 @@ type Manager struct {
 
 // activeRun is a run that a Manager serves.
 type activeRun struct {
-	run     *Run
+	started time.Time
 	root    *os.Root
 	rules   *faults.Engine
 	events  *events.Recorder
@@ -137,19 +138,19 @@ func (a *activeRun) stopTimers() {
 }
 
 // Start snapshots the seed in the workspace w and starts the first run,
-// whose files are restored from the snapshot, or are opts.FilesDir, and
-// returns a Manager serving it. The caller serves the Manager's Server on
+// whose files are opts.FilesDir, or the workspace's restored from the
+// snapshot, and returns a Manager serving it. The caller serves the Manager's Server on
 // its listeners, and closes the Manager to stop.
 func Start(w *Workspace, opts Options) (*Manager, error) {
 	if opts.FilesDir != "" && opts.SeedDir != "" {
-		return nil, errors.New("runs: a seed cannot be restored into the files directory, whose files every run serves as they are")
+		return nil, errors.New("runs: a seed cannot be restored into the files directory, which is served as it is")
 	}
 	logger := cmp.Or(opts.Logger, slog.Default())
 	fixtures, err := w.snapshotSeed(opts.SeedDir)
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{workspace: w, fixtures: fixtures, opts: opts, logger: logger}
+	m := &Manager{workspace: w, files: cmp.Or(opts.FilesDir, w.FilesDir()), fixtures: fixtures, opts: opts, logger: logger}
 	cfg := opts.Server
 	cfg.Handler, cfg.Hooks = m.handle, m.hooks()
 	cfg.Logger = cmp.Or(cfg.Logger, logger)
@@ -170,6 +171,9 @@ func Start(w *Workspace, opts Options) (*Manager, error) {
 // Server returns the SSH server that serves the runs.
 func (m *Manager) Server() *sshfront.Server { return m.srv }
 
+// FilesDir returns the directory of the files that clients see.
+func (m *Manager) FilesDir() string { return m.files }
+
 // Close stops the server, as sshfront.Server.Close does, and ends the
 // current run.
 func (m *Manager) Close() error {
@@ -189,9 +193,9 @@ func (m *Manager) Close() error {
 // closes admission and ends every connection, as sshfront.Server.Pause
 // does, along with the run's timers, and waits until every session has
 // finished, so that no client of the run can still change its files, or
-// until ctx is done. The next run's files are restored from the seed
-// snapshot, unless the runs serve Options.FilesDir, which they leave as it
-// is. Reset returns the status of the run it started, as Status gives
+// until ctx is done. The workspace's files are then deleted and restored
+// from the seed snapshot, unless the runs serve Options.FilesDir, which
+// they leave as it is. Reset returns the status of the run it started, as Status gives
 // it, before another reset can start. If anything fails once admission is
 // closed, admission stays closed and Status reports the run unavailable until
 // a reset succeeds. A reset that begins after Close has been called, or that
@@ -220,16 +224,16 @@ func (m *Manager) Reset(ctx context.Context) (Status, error) {
 	if err != nil {
 		// A server closed under the reset is shutting down, not failing.
 		if !errors.Is(err, sshfront.ErrServerClosed) {
-			m.logger.Error("reset failed; admission stays closed until a reset succeeds", "run", current.run.ID, "err", err)
+			m.logger.Error("reset failed; admission stays closed until a reset succeeds", "err", err)
 		}
 		return Status{}, err
 	}
 
 	if err := current.root.Close(); err != nil {
-		m.logger.Warn("closing the files of the previous run failed", "run", current.run.ID, "err", err)
+		m.logger.Warn("closing the files of the previous run failed", "err", err)
 	}
 	m.srv.Resume()
-	m.logger.Info("reset", "run", next.run.ID)
+	m.logger.Info("reset")
 	return m.Status(), nil
 }
 
@@ -273,11 +277,17 @@ func (m *Manager) Events() *events.Recorder {
 }
 
 // restart ends current's timers and connections, and begins the next run
-// once every session of current has finished.
+// once every session of current has finished, with the workspace's files
+// deleted if it serves them.
 func (m *Manager) restart(ctx context.Context, current *activeRun) (*activeRun, error) {
 	current.stopTimers()
 	if err := m.srv.Pause(ctx); err != nil {
 		return nil, fmt.Errorf("runs: wait for the run's sessions to finish: %w", err)
+	}
+	if m.opts.FilesDir == "" {
+		if err := m.workspace.clearFiles(); err != nil {
+			return nil, err
+		}
 	}
 	return m.begin()
 }
@@ -299,8 +309,9 @@ const (
 
 // Status describes the current run.
 type Status struct {
-	Run   Run
-	State State
+	// Started is when the run started, at startup or at the last reset.
+	Started time.Time
+	State   State
 
 	// Revision is the revision of the run's rules, as faults.Engine.Revision
 	// numbers them.
@@ -320,7 +331,7 @@ type Status struct {
 // Status describes the current run.
 func (m *Manager) Status() Status {
 	m.mu.Lock()
-	s := Status{Run: *m.current.run, State: StateUp, Revision: m.current.rules.Revision()}
+	s := Status{Started: m.current.started, State: StateUp, Revision: m.current.rules.Revision()}
 	s.Stalled, s.Frozen = m.current.events.Waiting(events.StallFault), m.current.events.Waiting(events.FreezeConnectionFault)
 	switch {
 	case m.inReset:
@@ -337,16 +348,13 @@ func (m *Manager) Status() Status {
 	return s
 }
 
-// begin starts a run in the workspace, with no faults, its files restored
-// from the seed snapshot or those of Options.FilesDir, and a home directory
-// for each user and the folders made in it. Each run draws a fresh seed for
-// its random decisions.
+// begin starts a run, with no faults, the seed snapshot restored into the
+// workspace's files if it serves them, and a home directory for each user
+// and the folders made in it. Each run draws a fresh seed for its random
+// decisions.
 func (m *Manager) begin() (_ *activeRun, err error) {
-	run, err := m.workspace.NewRun(faults.RandomSeed(), m.opts.FilesDir)
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(run.Files)
+	started, seed := time.Now().UTC(), faults.RandomSeed()
+	root, err := os.OpenRoot(m.files)
 	if err != nil {
 		return nil, fmt.Errorf("runs: open run files: %w", err)
 	}
@@ -376,14 +384,14 @@ func (m *Manager) begin() (_ *activeRun, err error) {
 		}
 	}
 
-	rec := events.NewRecorder(run.Started, maxEvents)
-	rules, err := faults.New(nil, run.Seed, faults.Options{Logger: m.logger, Record: rec.Record})
+	rec := events.NewRecorder(started, maxEvents)
+	rules, err := faults.New(nil, seed, faults.Options{Logger: m.logger, Record: rec.Record})
 	if err != nil {
 		return nil, err
 	}
-	rec.Record(events.Event{Kind: events.RunStarted, Run: &events.Run{ID: run.ID, Seed: strconv.FormatUint(uint64(run.Seed), 10)}, Rules: &events.Rules{Revision: rules.Revision()}})
+	rec.Record(events.Event{Kind: events.RunStarted, Run: &events.Run{Seed: strconv.FormatUint(uint64(seed), 10)}, Rules: &events.Rules{Revision: rules.Revision()}})
 	return &activeRun{
-		run:     run,
+		started: started,
 		root:    root,
 		rules:   rules,
 		events:  rec,

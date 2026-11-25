@@ -1,6 +1,6 @@
-// Faults in plain words: how each of the run's faults reads, the one
-// setting a preset asks for, and the body that the add and custom forms
-// send to POST /api/faults.
+// Faults in plain words: how each fault reads, the one setting a preset
+// asks for, and the body that the add and custom forms send to
+// POST /api/faults.
 
 import { plainReason } from "./activity.js";
 

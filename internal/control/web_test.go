@@ -105,7 +105,7 @@ func TestServerReportsHowToConnect(t *testing.T) {
 		Users:        []control.User{{Name: "test", Home: "/", Password: true}},
 		DefaultLogin: &control.Login{User: "test", Password: "test"},
 		ReadOnly:     []control.ReadOnly{{PathPrefix: "/reference"}},
-		Workspace:    "/tmp/w",
+		Files:        "/tmp/w/files",
 	}
 	api := control.Handler(m, control.Options{Server: server})
 	code, body := call(t, api, "GET", "/api/server", "")
@@ -117,7 +117,7 @@ func TestServerReportsHowToConnect(t *testing.T) {
 		"users":         []any{map[string]any{"name": "test", "home": "/", "password": true, "keys": 0}},
 		"default_login": map[string]any{"user": "test", "password": "test"},
 		"read_only":     []any{map[string]any{"path_prefix": "/reference"}},
-		"workspace":     "/tmp/w",
+		"files":         "/tmp/w/files",
 		"keeps_files":   false,
 	}
 	if code != http.StatusOK || !equalJSON(body, want) {

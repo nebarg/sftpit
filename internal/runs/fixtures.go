@@ -3,6 +3,7 @@ package runs
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -99,6 +100,15 @@ func (w *Workspace) snapshotSeed(src string) (*fixtureSnapshot, error) {
 		return nil, fmt.Errorf("runs: record the seed snapshot: %w", err)
 	}
 	return &fixtureSnapshot{dir: filepath.Join(w.dir, filepath.FromSlash(seedDir)), manifest: m}, nil
+}
+
+// writeJSON writes v, indented, to the file name under root.
+func writeJSON(root *os.Root, name string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return root.WriteFile(name, append(b, '\n'), 0o600)
 }
 
 // restore copies the snapshot into embedded, once it has checked that the

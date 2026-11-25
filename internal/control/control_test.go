@@ -17,8 +17,10 @@ func TestStatus(t *testing.T) {
 	m, api := start(t, runs.Options{})
 	code, body := call(t, api, "GET", "/api/status", "")
 	want := map[string]any{
-		"sftp": map[string]any{"state": "up"},
-		"run":  map[string]any{"id": m.Status().Run.ID, "stalled": 0, "frozen": 0},
+		"sftp":    map[string]any{"state": "up"},
+		"started": m.Status().Started.Format(time.RFC3339Nano),
+		"stalled": 0,
+		"frozen":  0,
 	}
 	if code != http.StatusOK || !equalJSON(body, want) {
 		t.Errorf("status = %d %v, want %v", code, body, want)
@@ -64,7 +66,7 @@ func TestAFailedResetMakesTheRunsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, api := start(t, runs.Options{SeedDir: seed})
-	snapshot := filepath.Join(filepath.Dir(m.Status().Run.Dir), "..", "fixtures", "seed", "orders.csv")
+	snapshot := filepath.Join(filepath.Dir(m.FilesDir()), "fixtures", "seed", "orders.csv")
 	info, err := os.Stat(snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +123,7 @@ func TestTheAPIRefusesRequestsFromElsewhere(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			before := m.Status().Run.ID
+			before := m.Status().Started
 			path := "/api/status"
 			if tt.method != "GET" {
 				path = "/api/reset"
@@ -139,7 +141,7 @@ func TestTheAPIRefusesRequestsFromElsewhere(t *testing.T) {
 			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
 				t.Errorf("the response allows the origin %q", got)
 			}
-			if reset := m.Status().Run.ID != before; reset != (tt.method == "POST" && tt.code == http.StatusNoContent) {
+			if reset := !m.Status().Started.Equal(before); reset != (tt.method == "POST" && tt.code == http.StatusNoContent) {
 				t.Errorf("the request reset the run: %v", reset)
 			}
 		})

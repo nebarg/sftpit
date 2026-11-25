@@ -410,8 +410,8 @@ func TestLoadServesTheHomesWhenAFolderIsMountedInOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.HomeDir != homes {
-		t.Errorf("HomeDir = %q, want %q", cfg.HomeDir, homes)
+	if cfg.FilesDir != homes {
+		t.Errorf("FilesDir = %q, want %q", cfg.FilesDir, homes)
 	}
 	wantUsers := []sshfront.User{
 		{Name: "foo", Password: "pass", Home: "/", Root: "/foo"},
@@ -432,7 +432,7 @@ func TestLoadServesTheHomesWhenAFolderIsMountedInOne(t *testing.T) {
 	}
 }
 
-func TestLoadKeepsRunsOfTheirOwnWhenOnlyKeysAreMounted(t *testing.T) {
+func TestLoadKeepsTheFilesTemporaryWhenOnlyKeysAreMounted(t *testing.T) {
 	homes := t.TempDir()
 	writeMountedKeys(t, homes, "foo", "id.pub")
 	table := writeMountTable(t, filepath.Join(homes, "foo", ".ssh", "keys", "id.pub"))
@@ -441,8 +441,45 @@ func TestLoadKeepsRunsOfTheirOwnWhenOnlyKeysAreMounted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.HomeDir != "" || cfg.Owners != nil || cfg.Users[0].Root != "/home/foo" || cfg.Folders[0].Owner != nil {
-		t.Errorf("HomeDir = %q, Owners = %v, Root = %q, Folders = %+v; want the homes in each run's own files", cfg.HomeDir, cfg.Owners, cfg.Users[0].Root, cfg.Folders)
+	if cfg.FilesDir != "" || cfg.Owners != nil || cfg.Users[0].Root != "/home/foo" || cfg.Folders[0].Owner != nil {
+		t.Errorf("FilesDir = %q, Owners = %v, Root = %q, Folders = %+v; want the homes in temporary files", cfg.FilesDir, cfg.Owners, cfg.Users[0].Root, cfg.Folders)
+	}
+}
+
+func TestLoadServesTheFilesDirectoryRatherThanMountedHomes(t *testing.T) {
+	homes, files := t.TempDir(), t.TempDir()
+	table := writeMountTable(t, filepath.Join(homes, "foo", "upload"))
+
+	cfg, err := Load(Options{Users: []string{"foo:pass:1001:100:upload"}, FilesDir: files, MountedHomeDir: homes, MountTable: table, LookupEnv: noEnv})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.FilesDir != files || cfg.Owners != nil || cfg.Users[0].Root != "/home/foo" {
+		t.Errorf("FilesDir = %q, Owners = %v, Root = %q; want %s with the homes in /home and no owners", cfg.FilesDir, cfg.Owners, cfg.Users[0].Root, files)
+	}
+}
+
+func TestExplainWritesTheFilesDirectoryOnlyWhenItIsSet(t *testing.T) {
+	homes, files := t.TempDir(), t.TempDir()
+	table := writeMountTable(t, filepath.Join(homes, "foo", "upload"))
+	tests := []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"set", Options{FilesDir: files, LookupEnv: noEnv}, "files_dir: " + files + "\n"},
+		{"mounted homes", Options{Users: []string{"foo:pass"}, MountedHomeDir: homes, MountTable: table, LookupEnv: noEnv}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			explained, err := Explain(tt.opts)
+			if err != nil {
+				t.Fatalf("Explain: %v", err)
+			}
+			if got := string(explained); (tt.want == "") == strings.Contains(got, "files_dir") || !strings.Contains(got, tt.want) {
+				t.Errorf("the explained configuration, wanting %q:\n%s", tt.want, got)
+			}
+		})
 	}
 }
 
@@ -451,7 +488,7 @@ func TestLoadRefusesASeedWhenTheHomesAreServed(t *testing.T) {
 	table := writeMountTable(t, filepath.Join(homes, "foo", "upload"))
 
 	_, err := Load(Options{Users: []string{"foo:pass"}, SeedDir: t.TempDir(), MountedHomeDir: homes, MountTable: table, LookupEnv: noEnv})
-	if want := "seed_dir can't be used with folders mounted in " + homes + ", whose files every run serves as they are"; err == nil || err.Error() != want {
+	if want := "seed_dir can't be used with folders mounted in " + homes + ", which is served as it is"; err == nil || err.Error() != want {
 		t.Errorf("Load error = %v, want %q", err, want)
 	}
 }

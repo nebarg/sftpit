@@ -34,12 +34,12 @@ type Server struct {
 
 	ReadOnly []ReadOnly `json:"read_only"`
 
-	// Workspace is the directory that holds the runs.
-	Workspace string `json:"workspace"`
+	// Files is the directory of the files clients see.
+	Files string `json:"files"`
 
-	// KeepsFiles reports whether resets leave the files as they are, as
-	// they do while the runs serve a directory in which folders are
-	// mounted, rather than restoring the starting files.
+	// KeepsFiles reports whether resets and restarts leave the files as
+	// they are, as they do for a directory of the host's served as it is,
+	// rather than a reset restoring the starting files.
 	KeepsFiles bool `json:"keeps_files"`
 }
 

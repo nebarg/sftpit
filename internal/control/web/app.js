@@ -1,7 +1,7 @@
-// The dashboard: the faults of the current run, which can be switched on and
-// off, the scenarios, which switch groups of faults and can be saved, what
-// clients did, the server's files, and how to do the same from a test. It
-// follows the current run, so after a reset it shows the next.
+// The dashboard: the faults, which can be switched on and off, the
+// scenarios, which switch groups of faults and can be saved, what clients
+// did, the server's files, and how to do the same from a test. After a
+// reset it starts its activity afresh.
 
 import { describeLine, describeRequest, isProblem, isRoutine } from "./activity.js";
 import { APIError, get, send } from "./api.js";
@@ -22,7 +22,7 @@ const state = {
   server: null,
   catalogue: null,
   view: "faults",
-  run: null,
+  started: null,
   faults: [],
   faultsKey: "",
   scenarios: [],
@@ -83,8 +83,8 @@ async function poll() {
   try {
     const status = await get("/api/status");
     showStatus(status);
-    if (status.run.id !== state.run) {
-      state.run = status.run.id;
+    if (status.started !== state.started) {
+      state.started = status.started;
       state.lastEvent = null;
       state.clearedAfter = 0;
       state.expanded.clear();
@@ -114,13 +114,11 @@ function showStatus(status) {
     up: ["Running", "up"],
     down: ["Down", "down"],
     resetting: ["Starting again", ""],
-    draining: ["Pausing", ""],
-    drained: ["Paused", ""],
     unavailable: ["Unavailable", "bad"],
   };
   const [text, tone] = states[s.state] ?? [s.state, ""];
   showPill(s.state === "down" && s.down_until ? `Down until ${formatClock(s.down_until)}` : text, tone);
-  $("release").hidden = status.run.stalled + status.run.frozen === 0;
+  $("release").hidden = status.stalled + status.frozen === 0;
 }
 
 function showPill(text, tone) {
@@ -146,8 +144,8 @@ function showServer(server) {
     field.hidden = server.users.length < 2;
   }
   if (server.keeps_files) {
-    show($("files-lead"), "The files clients see. Folders are mounted in them, so Start again turns every fault off and leaves the files as they are.");
-    show($("reset-hint"), "Turns every fault off. The files stay as they are, since folders are mounted in them.");
+    show($("files-lead"), "The files clients see. They are kept, so Start again turns every fault off and leaves them as they are.");
+    show($("reset-hint"), "Turns every fault off. The files stay as they are.");
   }
 }
 

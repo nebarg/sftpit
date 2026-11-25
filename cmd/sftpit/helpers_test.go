@@ -46,17 +46,15 @@ func TestMain(m *testing.M) {
 type running struct {
 	stdout, stderr *testutil.SyncBuffer
 	addr, apiAddr  string
-	workspace      string
-	run            string
+	filesDir       string
 	cancel         context.CancelFunc
 	code           chan int
 }
 
 var (
-	addrLine      = regexp.MustCompile(`serving SFTP on (\S+)`)
-	apiLine       = regexp.MustCompile(`API: http://(\S+)/api/`)
-	workspaceLine = regexp.MustCompile(`workspace: (.+) \((?:deleted|kept)`)
-	runLine       = regexp.MustCompile(`run: (\S+)`)
+	addrLine  = regexp.MustCompile(`serving SFTP on (\S+)`)
+	apiLine   = regexp.MustCompile(`API: http://(\S+)/api/`)
+	filesLine = regexp.MustCompile(`files: (.+) \((?:temporary|kept)`)
 )
 
 // commandContext returns a context for a command that is meant to return on
@@ -94,14 +92,13 @@ func startServe(t *testing.T, args ...string) *running {
 	out := s.stdout.String()
 	s.addr = addrLine.FindStringSubmatch(out)[1]
 	s.apiAddr = apiLine.FindStringSubmatch(out)[1]
-	s.workspace = workspaceLine.FindStringSubmatch(out)[1]
-	s.run = runLine.FindStringSubmatch(out)[1]
+	s.filesDir = filesLine.FindStringSubmatch(out)[1]
 	return s
 }
 
-// files returns the directory of the run's files.
+// files returns the directory of the files clients see.
 func (s *running) files() string {
-	return filepath.Join(s.workspace, "runs", s.run, "fs")
+	return s.filesDir
 }
 
 // stop cancels the command and returns its exit code. It can be called
@@ -231,7 +228,7 @@ func withMountedHostKeyDir(t *testing.T, dir string) {
 // goneReadyFile returns a ready file that a serve listening at httpAddr
 // could have written before it stopped.
 func goneReadyFile(httpAddr string) string {
-	return `{"sftp_address": "127.0.0.1:1", "http_address": "` + httpAddr + `", "workspace": "/gone", "host_keys": [{"type": "ssh-ed25519", "fingerprint": "SHA256:x"}]}`
+	return `{"sftp_address": "127.0.0.1:1", "http_address": "` + httpAddr + `", "files": "/gone", "host_keys": [{"type": "ssh-ed25519", "fingerprint": "SHA256:x"}]}`
 }
 
 // serveHeldRequests serves HTTP on a loopback port with a handler that

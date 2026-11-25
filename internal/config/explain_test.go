@@ -57,7 +57,7 @@ func writeFullConfig(t *testing.T) Options {
 env_file: .env
 scenarios_dir: ./saved
 server: {sftp_listen: "127.0.0.1:2200", http_listen: "127.0.0.1:8200", host_key: ./hostkeys, reply_order: completion, legacy_algorithms: true}
-storage: {data_dir: ./data, seed_dir: ./seed, max_files: 500}
+storage: {seed_dir: ./seed, max_files: 500}
 users:
   - {name: test, password_env: P}
   - {name: partner-b, password_env: P2, authorized_keys: keys/partner-b.pub, home: /partner-b}

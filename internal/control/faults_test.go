@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/control"
@@ -67,15 +68,14 @@ func TestFaultsAreRemovedAllAtOnceAndByAReset(t *testing.T) {
 	if code, body := call(t, api, "POST", "/api/faults", `{"preset": "deletes_fail"}`); code != http.StatusCreated {
 		t.Fatalf("POST /api/faults = %d %v", code, body)
 	}
-	before := m.Status().Run.ID
+	before := m.Status().Started
 	for _, body := range []string{"", "{}"} {
 		if code, got := send(t, api, "POST", "/api/reset", body); code != http.StatusNoContent {
 			t.Errorf("POST /api/reset with %q = %d %s, want 204", body, code, got)
 		}
 	}
-	s := m.Status()
-	if s.Run.ID == before || len(m.Faults()) != 0 {
-		t.Errorf("after a reset, run %s with faults %+v; want a new run without faults", s.Run.ID, m.Faults())
+	if started := m.Status().Started; !started.After(before) || len(m.Faults()) != 0 {
+		t.Errorf("after a reset, started at %v with faults %+v; want a start after %v without faults", started, m.Faults(), before)
 	}
 	if code, got := send(t, api, "POST", "/api/reset", `{"scenario": "x"}`); code != http.StatusBadRequest || !strings.Contains(got, "unknown field") {
 		t.Errorf("POST /api/reset with a field = %d %s, want 400", code, got)
@@ -165,10 +165,11 @@ func TestActivityRefusesABadLimit(t *testing.T) {
 	}
 }
 
-func TestTheCurrentRunsRoutesNeedNoRunID(t *testing.T) {
+func TestTheRoutesNeedNoID(t *testing.T) {
 	m, api := start(t, runs.Options{})
-	if code, body := call(t, api, "GET", "/api/status", ""); code != http.StatusOK || body["run"].(map[string]any)["id"] != m.Status().Run.ID {
-		t.Errorf("GET /api/status = %d %v, want the current run", code, body)
+	started := m.Status().Started.Format(time.RFC3339Nano)
+	if code, body := call(t, api, "GET", "/api/status", ""); code != http.StatusOK || body["started"] != started {
+		t.Errorf("GET /api/status = %d %v, want the status", code, body)
 	}
 	if code, body := call(t, api, "GET", "/api/server", ""); code != http.StatusOK || body["sftp_address"] == nil {
 		t.Errorf("GET /api/server = %d %v, want how to connect", code, body)
@@ -179,7 +180,7 @@ func TestTheCurrentRunsRoutesNeedNoRunID(t *testing.T) {
 	if code, body := send(t, api, "GET", "/api/files/content?path=/missing", ""); code != http.StatusNotFound {
 		t.Errorf("GET /api/files/content of a missing file = %d %s, want 404", code, body)
 	}
-	if code, body := call(t, api, "POST", "/api/release", ""); code != http.StatusOK || body["run"].(map[string]any)["id"] != m.Status().Run.ID {
+	if code, body := call(t, api, "POST", "/api/release", ""); code != http.StatusOK || body["started"] != started {
 		t.Errorf("POST /api/release = %d %v, want the status", code, body)
 	}
 }

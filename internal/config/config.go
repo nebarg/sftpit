@@ -58,7 +58,8 @@ func DefaultLimits() backend.Limits {
 	return backend.Limits{MaxFileBytes: 1 << 30, MaxTotalBytes: 4 << 30, MaxFiles: 10000, MaxOpenFiles: 256}
 }
 
-// hostKeyWorkspace selects the host keys kept in the workspace.
+// hostKeyWorkspace selects host keys of the temporary workspace's own, new
+// at every start.
 const hostKeyWorkspace = "workspace"
 
 // Config is a validated configuration with its secrets resolved.
@@ -92,13 +93,15 @@ type Config struct {
 	// algorithms that old clients need.
 	LegacyAlgorithms bool
 
-	// SeedDir is the absolute path of the directory copied into the
-	// workspace at startup, or "" for an empty workspace.
+	// SeedDir is the absolute path of the directory whose files the
+	// temporary files start with, and a reset restores, or "" for none.
 	SeedDir string
 
-	// DataDir is the absolute path of the workspace to keep, or "" for a
-	// temporary one.
-	DataDir string
+	// FilesDir is the absolute path of the host directory served as the
+	// files, which resets and restarts leave as they are: files_dir, or the
+	// container profile's home directory when folders are mounted in it. ""
+	// serves temporary files.
+	FilesDir string
 
 	// Limits bound each run's files and the handles open on them.
 	Limits backend.Limits
@@ -115,14 +118,9 @@ type Config struct {
 	// homes.
 	Folders []Folder
 
-	// HomeDir is the host directory that every run serves as its files, in
-	// place of a copy of the seed, and whose files resets leave as they
-	// are. It is set when folders are mounted among the homes of the
-	// container profile, and is "" otherwise.
-	HomeDir string
-
-	// Owners are the owners of what each user creates, by name, while
-	// HomeDir is served: those of the users given in the atmoz/sftp form.
+	// Owners are the owners of what each user creates, by name, while the
+	// container profile's home directory is served: those of the users
+	// given in the atmoz/sftp form.
 	Owners map[string]backend.Owner
 
 	// Policy is what clients may do, whatever faults a run injects.
@@ -175,8 +173,8 @@ type Options struct {
 	// SeedDir overrides the configured seed directory when non-empty.
 	SeedDir string
 
-	// DataDir overrides the configured workspace directory when non-empty.
-	DataDir string
+	// FilesDir overrides the configured files directory when non-empty.
+	FilesDir string
 
 	// Scenario names the scenario to turn on at startup, or is "" for
 	// none.
@@ -198,9 +196,9 @@ type Options struct {
 	// LookupEnv reads the process environment. Nil means os.LookupEnv.
 	LookupEnv func(string) (string, bool)
 
-	// UserHostKeyDir holds the host keys when neither host_key nor a kept
-	// workspace places them, so that clients see the same fingerprints at
-	// every start. "" leaves them in the temporary workspace, new each time.
+	// UserHostKeyDir holds the host keys when host_key does not place them,
+	// so that clients see the same fingerprints at every start. "" leaves
+	// them in the temporary workspace, new each time.
 	UserHostKeyDir string
 
 	// MountedHostKeyDir is a directory whose host keys are served, those
@@ -236,8 +234,8 @@ type fileConfig struct {
 }
 
 type storageConfig struct {
-	DataDir       string `yaml:"data_dir,omitempty"`
 	SeedDir       string `yaml:"seed_dir,omitempty"`
+	FilesDir      string `yaml:"files_dir,omitempty"`
 	MaxFileBytes  *int64 `yaml:"max_file_bytes,omitempty"`
 	MaxTotalBytes *int64 `yaml:"max_total_bytes,omitempty"`
 	MaxFiles      *int64 `yaml:"max_files,omitempty"`
@@ -326,10 +324,13 @@ type reading struct {
 	cfg *Config
 
 	// file is the configuration file as decoded, and dir the directory its
-	// relative paths are resolved against. envFiles are the env files read,
-	// in order, and secrets is what they and the environment held.
+	// relative paths are resolved against. filesDir is the files directory
+	// the file or the options set, not a mounted one. envFiles are the env
+	// files read, in order, and secrets is what they and the environment
+	// held.
 	file     fileConfig
 	dir      string
+	filesDir string
 	envFiles []string
 	secrets  secretLookup
 }
@@ -366,10 +367,11 @@ func read(opts Options) (*reading, error) {
 	if cfg.ReplyOrder, err = replyOrder(f.Server.ReplyOrder); err != nil {
 		return nil, err
 	}
-	if cfg.SeedDir, cfg.DataDir, err = storageDirs(opts, f.Storage, dir); err != nil {
+	if cfg.SeedDir, cfg.FilesDir, err = storageDirs(opts, f.Storage, dir); err != nil {
 		return nil, err
 	}
-	cfg.HostKeyDir = hostKeyDir(f.Server.HostKey, dir, cfg.DataDir, opts.UserHostKeyDir)
+	filesDir := cfg.FilesDir
+	cfg.HostKeyDir = hostKeyDir(f.Server.HostKey, dir, opts.UserHostKeyDir)
 	if f.Server.HostKey == "" {
 		cfg.MountedHostKeyDir = opts.MountedHostKeyDir
 	}
@@ -418,15 +420,16 @@ func read(opts Options) (*reading, error) {
 		return nil, err
 	}
 	cfg.Scenario = opts.Scenario
-	return &reading{cfg: cfg, file: f, dir: dir, envFiles: envFiles, secrets: secrets}, nil
+	return &reading{cfg: cfg, file: f, dir: dir, filesDir: filesDir, envFiles: envFiles, secrets: secrets}, nil
 }
 
 // serveMountedHomes sets cfg to serve the mounted home directory itself, if
-// folders are mounted in it, with the owners of the listed users if sftpit
-// runs as root, or else a warning that they have none. It returns
-// the SFTP path of the directory that holds the listed users' homes.
+// folders are mounted in it and no files directory is set, with the owners
+// of the listed users if sftpit runs as root, or else a warning that they
+// have none. It returns the SFTP path of the directory that holds the
+// listed users' homes.
 func serveMountedHomes(cfg *Config, opts Options, listed []listedUser) (string, error) {
-	if opts.MountTable == "" || opts.MountedHomeDir == "" {
+	if opts.MountTable == "" || opts.MountedHomeDir == "" || cfg.FilesDir != "" {
 		return "/home", nil
 	}
 	mounted, err := mountedWithin(opts.MountTable, opts.MountedHomeDir)
@@ -434,13 +437,13 @@ func serveMountedHomes(cfg *Config, opts Options, listed []listedUser) (string, 
 		return "/home", err
 	}
 	if cfg.SeedDir != "" {
-		return "", fmt.Errorf("seed_dir can't be used with folders mounted in %s, whose files every run serves as they are", opts.MountedHomeDir)
+		return "", fmt.Errorf("seed_dir can't be used with folders mounted in %s, which is served as it is", opts.MountedHomeDir)
 	}
-	cfg.HomeDir = opts.MountedHomeDir
+	cfg.FilesDir = opts.MountedHomeDir
 	if opts.UID == 0 {
 		cfg.Owners = listedOwners(listed)
 	} else {
-		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("not running as root, so what clients create in %s belongs to uid %d, not to each user's uid", cfg.HomeDir, opts.UID))
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("not running as root, so what clients create in %s belongs to uid %d, not to each user's uid", cfg.FilesDir, opts.UID))
 	}
 	return "/", nil
 }
@@ -502,10 +505,11 @@ func replyOrder(name string) (sftpproxy.ReplyOrder, error) {
 	return order, nil
 }
 
-// storageDirs returns the seed and workspace directories, each from opts or
+// storageDirs returns the seed and files directories, each from opts or
 // else from s, resolved against dir, and checked, or "" for those that
-// neither sets.
-func storageDirs(opts Options, s storageConfig, dir string) (seedDir, dataDir string, err error) {
+// neither sets. Both cannot be set, since a seed is restored only into
+// temporary files.
+func storageDirs(opts Options, s storageConfig, dir string) (seedDir, filesDir string, err error) {
 	seedDir = opts.SeedDir
 	if seedDir == "" && s.SeedDir != "" {
 		seedDir = resolvePath(dir, s.SeedDir)
@@ -515,27 +519,30 @@ func storageDirs(opts Options, s storageConfig, dir string) (seedDir, dataDir st
 			return "", "", err
 		}
 	}
-	dataDir = opts.DataDir
-	if dataDir == "" && s.DataDir != "" {
-		dataDir = resolvePath(dir, s.DataDir)
+	filesDir = opts.FilesDir
+	if filesDir == "" && s.FilesDir != "" {
+		filesDir = resolvePath(dir, s.FilesDir)
 	}
-	if dataDir != "" {
-		if dataDir, err = checkDataDir(dataDir, seedDir); err != nil {
-			return "", "", err
-		}
+	if filesDir == "" {
+		return seedDir, "", nil
 	}
-	return seedDir, dataDir, nil
+	if seedDir != "" {
+		return "", "", errors.New("seed_dir can't be used with files_dir, which is served as it is")
+	}
+	if filesDir, err = checkFilesDir(filesDir); err != nil {
+		return "", "", err
+	}
+	return seedDir, filesDir, nil
 }
 
 // hostKeyDir returns the directory of the host keys: hostKey, the
-// configured host_key, resolved against dir, or "" for the workspace's
-// own, which is where they are by default when dataDir keeps the
-// workspace, and userDir otherwise.
-func hostKeyDir(hostKey, dir, dataDir, userDir string) string {
-	switch {
-	case hostKey == "" && dataDir == "":
+// configured host_key, resolved against dir, or userDir if it is not set,
+// or "" for keys new at every start.
+func hostKeyDir(hostKey, dir, userDir string) string {
+	switch hostKey {
+	case "":
 		return userDir
-	case hostKey == "" || hostKey == hostKeyWorkspace:
+	case hostKeyWorkspace:
 		return ""
 	}
 	return resolvePath(dir, hostKey)
@@ -671,21 +678,23 @@ func isRootOrHome(abs string) bool {
 	return err == nil && sameFile(abs, home)
 }
 
-// checkDataDir refuses the filesystem root, the home directory and a
-// directory inside the seed directory, which would be copied into itself.
-// The directory need not exist yet.
-func checkDataDir(name, seedDir string) (string, error) {
+// checkFilesDir requires the files directory to exist and refuses the
+// filesystem root and the home directory, whose whole trees clients could
+// change.
+func checkFilesDir(name string) (string, error) {
 	abs, err := filepath.Abs(name)
 	if err != nil {
-		return "", fmt.Errorf("data_dir: %w", err)
+		return "", fmt.Errorf("files_dir: %w", err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("files_dir: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("files_dir %s is not a directory", abs)
 	}
 	if isRootOrHome(abs) {
-		return "", fmt.Errorf("data_dir %s is the filesystem root or the home directory; use a directory of its own", abs)
-	}
-	if seedDir != "" {
-		if rel, err := filepath.Rel(seedDir, abs); err == nil && filepath.IsLocal(rel) {
-			return "", fmt.Errorf("data_dir %s is inside seed_dir %s, which would be copied into itself", abs, seedDir)
-		}
+		return "", fmt.Errorf("files_dir %s is the filesystem root or the home directory; use a directory of its own", abs)
 	}
 	return abs, nil
 }

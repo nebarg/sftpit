@@ -35,7 +35,7 @@ func TestResetStartsAFreshRunFromTheSeed(t *testing.T) {
 		SeedDir: seed,
 		Server:  sshfront.Config{Users: []sshfront.User{{Name: testUser, Password: testPassword, Home: "/partner"}}},
 	})
-	first := m.Status().Run
+	first := m.Status()
 	c, ended := dialSFTP(t, addr)
 	if err := c.Remove("/outgoing/orders.csv"); err != nil {
 		t.Fatalf("Remove: %v", err)
@@ -51,11 +51,8 @@ func TestResetStartsAFreshRunFromTheSeed(t *testing.T) {
 		t.Fatalf("Reset: %v", err)
 	}
 	_ = testutil.Receive(t, ended)
-	if next.Run.ID == first.ID || m.Status().Run != next.Run {
-		t.Errorf("Reset started run %+v after %+v, and the status has %+v", next.Run, first, m.Status().Run)
-	}
-	if b, err := os.ReadFile(filepath.Join(first.Files, "outgoing", "uploaded.csv")); err != nil || string(b) != "uploaded" {
-		t.Errorf("the first run's upload holds %q (%v), want it kept", b, err)
+	if !next.Started.After(first.Started) || m.Status().Started != next.Started {
+		t.Errorf("Reset started at %v after %v, and the status has %v", next.Started, first.Started, m.Status().Started)
 	}
 
 	c, _ = dialSFTP(t, addr)
@@ -67,6 +64,24 @@ func TestResetStartsAFreshRunFromTheSeed(t *testing.T) {
 	}
 	if info, err := c.Stat("/partner"); err != nil || !info.IsDir() {
 		t.Errorf("the next run has no home directory for the user (%v)", err)
+	}
+}
+
+func TestResetDeletesEvenADirectoryAClientLeftUnreadable(t *testing.T) {
+	m, _ := startManager(t, Options{})
+	locked := filepath.Join(m.FilesDir(), "locked")
+	testutil.WriteFile(t, filepath.Join(locked, "inner", "file"), "x")
+	for _, dir := range []string{filepath.Join(locked, "inner"), locked} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := m.Reset(t.Context()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if got := listTree(t, m.FilesDir()); got != nil {
+		t.Errorf("after a reset the files are %v, want none", got)
 	}
 }
 
@@ -89,7 +104,7 @@ func TestEveryRunStartsWithItsFolders(t *testing.T) {
 	}
 }
 
-func TestRunsServeTheFilesDirectoryAndResetsLeaveItAsItIs(t *testing.T) {
+func TestTheFilesDirectoryIsServedAndResetsLeaveItAsItIs(t *testing.T) {
 	files := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(files, "foo", "upload", "kept.csv"), "from the host")
 	uid, gid := testutil.OtherOwner(t)
@@ -100,9 +115,8 @@ func TestRunsServeTheFilesDirectoryAndResetsLeaveItAsItIs(t *testing.T) {
 		Folders:  []config.Folder{{Path: "/foo/in", Owner: &owner}},
 		Owners:   map[string]backend.Owner{"foo": owner},
 	})
-	first := m.Status().Run
-	if first.Files != files {
-		t.Errorf("the run's files are %s, want %s", first.Files, files)
+	if m.FilesDir() != files {
+		t.Errorf("the files are %s, want %s", m.FilesDir(), files)
 	}
 	c, ended := dialSFTPAs(t, addr, "foo")
 	if got := download(t, c, "/upload/kept.csv"); got != "from the host" {
@@ -123,19 +137,14 @@ func TestRunsServeTheFilesDirectoryAndResetsLeaveItAsItIs(t *testing.T) {
 	if got := download(t, c, "/upload/new.csv"); got != "uploaded" {
 		t.Errorf("after a reset new.csv holds %q, want the upload kept", got)
 	}
-	if _, err := os.Stat(filepath.Join(first.Dir, "fs")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the run has files of its own besides the files directory (%v)", err)
+	if got := listTree(t, m.workspace.FilesDir()); got != nil {
+		t.Errorf("the workspace holds files %v besides the files directory", got)
 	}
 }
 
 func TestStartRefusesASeedAlongWithAFilesDirectory(t *testing.T) {
-	w, err := OpenWorkspace(t.TempDir())
-	if err != nil {
-		t.Fatalf("OpenWorkspace: %v", err)
-	}
-	t.Cleanup(func() { w.Close() })
-	_, err = Start(w, Options{SeedDir: t.TempDir(), FilesDir: t.TempDir()})
-	if want := "runs: a seed cannot be restored into the files directory, whose files every run serves as they are"; err == nil || err.Error() != want {
+	_, err := Start(tempWorkspace(t), Options{SeedDir: t.TempDir(), FilesDir: t.TempDir()})
+	if want := "runs: a seed cannot be restored into the files directory, which is served as it is"; err == nil || err.Error() != want {
 		t.Errorf("Start error = %v, want %q", err, want)
 	}
 }
@@ -225,18 +234,17 @@ func TestResetStartsARunWithoutFaultsAndAFreshSeed(t *testing.T) {
 	if _, err := changeRules(m, set.Revision, append([]faults.Rule{deny}, m.current.rules.Rules().Rules...)); err != nil {
 		t.Fatalf("changeRules: %v", err)
 	}
-	first := m.Status().Run
+	first := startSeed(t, m)
 	c, _ := dialSFTP(t, addr)
 	if _, err := c.Stat("/"); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("a stat in the first run = %v, want it denied", err)
 	}
 
-	next, err := m.Reset(t.Context())
-	if err != nil {
+	if _, err := m.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if next.Run.Seed == first.Seed {
-		t.Errorf("the next run has the seed %d of the first", next.Run.Seed)
+	if next := startSeed(t, m); next == first {
+		t.Errorf("the next run has the seed %s of the first", next)
 	}
 	if got := m.Faults(); len(got) != 0 {
 		t.Errorf("after a reset, Faults = %+v, want none", got)
@@ -309,9 +317,14 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(seed, "big.bin"), make([]byte, 1<<20), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			m, addr := startManager(t, Options{SeedDir: seed, Logger: slog.New(injected)})
+			// An upload goes to files that the reset keeps, so that the
+			// test can see it stop.
+			opts := Options{SeedDir: seed, Logger: slog.New(injected)}
+			if tt.upload {
+				opts = Options{FilesDir: t.TempDir(), Logger: slog.New(injected)}
+			}
+			m, addr := startManager(t, opts)
 			withRules(t, m, tt.rule)
-			first := m.Status().Run
 			c, _ := dialSFTP(t, addr)
 			go func() {
 				if tt.upload {
@@ -340,7 +353,7 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 			if !tt.upload {
 				return
 			}
-			uploaded := filepath.Join(first.Files, "upload.bin")
+			uploaded := filepath.Join(m.FilesDir(), "upload.bin")
 			before, err := os.Stat(uploaded)
 			if err != nil {
 				t.Fatalf("the upload left no file: %v", err)
@@ -358,7 +371,7 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 
 func TestAFailedResetLeavesTheRunUnavailableUntilOneSucceeds(t *testing.T) {
 	m, addr := startManager(t, Options{})
-	first := m.Status().Run
+	first := m.Status()
 	free := holdSession(t, m, addr)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
@@ -366,7 +379,7 @@ func TestAFailedResetLeavesTheRunUnavailableUntilOneSucceeds(t *testing.T) {
 	if _, err := m.Reset(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Reset = %v, want the deadline exceeded", err)
 	}
-	if s := m.Status(); s.State != StateUnavailable || !errors.Is(s.Err, context.DeadlineExceeded) || s.Run != first {
+	if s := m.Status(); s.State != StateUnavailable || !errors.Is(s.Err, context.DeadlineExceeded) || !s.Started.Equal(first.Started) {
 		t.Errorf("after the failed reset, the status is %+v, want the first run unavailable", s)
 	}
 	assertNotAdmitted(t, addr)
@@ -381,7 +394,7 @@ func TestAFailedResetLeavesTheRunUnavailableUntilOneSucceeds(t *testing.T) {
 	if err := testutil.Receive(t, reset); err != nil {
 		t.Fatalf("Reset once the session has finished: %v", err)
 	}
-	if s := m.Status(); s.State != StateUp || s.Err != nil || s.Run.ID == first.ID {
+	if s := m.Status(); s.State != StateUp || s.Err != nil || !s.Started.After(first.Started) {
 		t.Errorf("after the reset, the status is %+v, want the next run up", s)
 	}
 	c, _ := dialSFTP(t, addr)
@@ -501,9 +514,6 @@ func TestAResetUnderwayWhenTheManagerClosesStartsNoRun(t *testing.T) {
 	}
 	if err := testutil.Receive(t, closed); err != nil {
 		t.Errorf("Close: %v", err)
-	}
-	if runs, err := os.ReadDir(filepath.Join(m.workspace.Dir(), runsDir)); err != nil || len(runs) != 1 {
-		t.Errorf("the workspace holds runs %v (%v), want only the first", runs, err)
 	}
 	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); !errors.Is(err, sshfront.ErrServerClosed) {
 		t.Errorf("AddFault after Close = %v, want ErrServerClosed", err)

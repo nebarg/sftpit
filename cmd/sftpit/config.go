@@ -13,8 +13,8 @@ const configUsage = `Usage: sftpit config <command> --config FILE [flags]
 
 Commands:
   validate   check the file, its users, secrets and every scenario,
-             without starting anything; serve checks the seed's contents,
-             the data directory and the host keys when it starts
+             without starting anything; serve checks the seed's contents
+             and the host keys when it starts
   explain    print the configuration as sftpit reads it: every default
              filled in, each fault's preset and defaults, and each
              secret's source, but never its value

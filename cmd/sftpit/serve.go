@@ -30,9 +30,11 @@ import (
 const serveUsage = `Usage: sftpit serve [flags] [user...]
 
 Runs an SFTP server on a loopback address, or in a container on every
-interface, until interrupted, with a control API over HTTP that reports on
-the current run and resets it. Files live in a temporary workspace that is
-deleted when sftpit stops, unless --data-dir names one to keep.
+interface, until interrupted, with a control API over HTTP that turns
+faults on and off and resets the server. Files are temporary: a reset
+restores the starting files, and they are deleted when sftpit stops. With
+--files-dir, the files are those of a folder, which resets and restarts
+leave as they are.
 
 Flags:
   --profile NAME       loopback (the default) listens only on loopback
@@ -53,13 +55,14 @@ Flags:
   --legacy-algorithms  also offer older key exchanges, ciphers and the SHA-1
                        RSA host key signature, for old clients that cannot
                        connect otherwise
-  --seed-dir DIR       start every run with a copy of the files under DIR,
-                       as they are at startup
-  --data-dir DIR       keep the workspace in DIR, with its host keys and its
-                       last five runs; DIR must be empty or a workspace
+  --seed-dir DIR       start with a copy of the files under DIR, as they
+                       are at startup, which a reset restores
+  --files-dir DIR      serve the files in DIR, which must exist, and keep
+                       what clients write there; cannot be used with
+                       --seed-dir
   --env-file FILE      also read secrets from FILE; may be repeated, and
                        later files override earlier ones
-  --ready-file FILE    once listening, write the addresses, workspace and
+  --ready-file FILE    once listening, write the addresses, files folder and
                        host-key fingerprints to FILE as JSON, for a test
                        harness; FILE is removed at exit
   --log-level LEVEL    log at LEVEL: debug, which adds every SFTP request,
@@ -67,9 +70,9 @@ Flags:
 
 Users can be given after the flags, each as name:password or
 name:password:uid:gid:folder,folder, the form the atmoz/sftp image takes.
-Each of these users has a home of their own, /home/name in the run's
-files, which they see as /, and cannot reach other users' files. The
-folders are made in it at the start of every run. The SFTP_USERS
+Each of these users has a home of their own, /home/name in the files,
+which they see as /, and cannot reach other users' files. The folders are
+made in it at startup and at every reset. The SFTP_USERS
 environment variable lists users in the same form, separated by spaces,
 and so does /etc/sftp/users.conf in the container profile, one to a line,
 or /etc/sftp-users.conf if only that exists. A user given more than once
@@ -77,11 +80,11 @@ is added only the first time. In the container profile the keys in the
 files in /home/name/.ssh/keys are that user's login keys, and the password
 may be left empty, or left out in the variable and the files.
 
-When folders are mounted in /home in the container profile, every run
-serves /home itself rather than files of its own, so resets leave the
-files as they are, a home is /name in the run's files, and what each user
-creates belongs to their uid and gid, as it would with the atmoz/sftp
-image. --seed-dir cannot be used then.
+When folders are mounted in /home in the container profile, and
+--files-dir is not given, /home itself is served and kept, as with
+--files-dir: a home is /name in the files, and what each user creates
+belongs to their uid and gid, as it would with the atmoz/sftp image.
+--seed-dir cannot be used then.
 `
 
 // containerUsersFile lists users in the container profile, where the
@@ -124,7 +127,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	})
 	flags.BoolVar(&opts.LegacyAlgorithms, "legacy-algorithms", false, "")
 	flags.StringVar(&opts.SeedDir, "seed-dir", "", "")
-	flags.StringVar(&opts.DataDir, "data-dir", "", "")
+	flags.StringVar(&opts.FilesDir, "files-dir", "", "")
 	flags.StringVar(&opts.Scenario, "scenario", "", "")
 	var readyPath string
 	flags.StringVar(&readyPath, "ready-file", "", "")
@@ -181,7 +184,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := runServer(ctx, cfg, readyPath, logLevel, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "sftpit serve: %v\n", err)
 		if errors.Is(err, backend.ErrUnsupportedFile) || errors.Is(err, backend.ErrLimit) ||
-			errors.Is(err, runs.ErrSeedOverlapsWorkspace) || errors.Is(err, runs.ErrNotWorkspace) {
+			errors.Is(err, runs.ErrSeedOverlapsWorkspace) {
 			return exitUsage
 		}
 		return exitFailure
@@ -189,14 +192,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// runServer serves SFTP from runs in the configured workspace, or in a
-// temporary one, and the control API, until ctx is cancelled, then shuts
-// down and deletes a temporary workspace. If readyPath is set, it writes
+// runServer serves SFTP and the control API until ctx is cancelled, then
+// shuts down and deletes its temporary workspace. If readyPath is set, it writes
 // the ready file there once it serves, and removes it as it shuts down.
 func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLevel slog.Level, stdout, stderr io.Writer) (err error) {
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: logLevel}))
 
-	// Listening first makes a busy port fail before the workspace changes.
+	// Listening first makes a busy port fail before anything is made.
 	sftpLn, err := listen(cfg.Profile, "sftp_listen", cfg.SFTPListen)
 	if err != nil {
 		return err
@@ -214,7 +216,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 		}
 	}()
 
-	workspace, err := openWorkspace(cfg.DataDir)
+	workspace, err := runs.NewWorkspace()
 	if err != nil {
 		return err
 	}
@@ -226,7 +228,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	manager, err := runs.Start(workspace, runs.Options{
 		Server:     sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, LegacyAlgorithms: cfg.LegacyAlgorithms, Logger: logger},
 		SeedDir:    cfg.SeedDir,
-		FilesDir:   cfg.HomeDir,
+		FilesDir:   cfg.FilesDir,
 		Folders:    cfg.Folders,
 		Owners:     cfg.Owners,
 		Limits:     cfg.Limits,
@@ -246,7 +248,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	sftpServed := make(chan error, 1)
 	go func() { sftpServed <- srv.Serve(sftp) }()
 	api := &http.Server{
-		Handler:           control.Handler(manager, control.Options{Hosts: cfg.ControlHosts, Server: serverInfo(cfg, sftpLn.Addr().String(), workspace.Dir(), hostKeys)}),
+		Handler:           control.Handler(manager, control.Options{Hosts: cfg.ControlHosts, Server: serverInfo(cfg, sftpLn.Addr().String(), manager.FilesDir(), hostKeys)}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
@@ -258,11 +260,11 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	// connects is served, or refused if the run starts with an outage.
 	<-sftp.taken
 	if readyPath != "" {
-		ready := newReadyFile(sftpLn.Addr().String(), httpLn.Addr().String(), workspace.Dir(), hostKeys)
+		ready := newReadyFile(sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), hostKeys)
 		err = writeReadyFile(readyPath, ready)
 	}
 	if err == nil {
-		printBanner(stdout, sftpLn.Addr().String(), httpLn.Addr().String(), workspace, manager.Status().Run, hostKeys, hostKeyDir, cfg)
+		printBanner(stdout, sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), hostKeys, hostKeyDir, cfg)
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(stdout, "Stopping.")
@@ -346,13 +348,6 @@ func (l *announcedListener) Close() error {
 	return l.Listener.Close()
 }
 
-func openWorkspace(dataDir string) (*runs.Workspace, error) {
-	if dataDir == "" {
-		return runs.TempWorkspace()
-	}
-	return runs.OpenWorkspace(dataDir)
-}
-
 // listen listens on addr, the value of setting, and in the loopback
 // profile refuses an address that turns out not to be loopback, as a host
 // name could.
@@ -368,7 +363,7 @@ func listen(profile config.Profile, setting, addr string) (net.Listener, error) 
 	return ln, nil
 }
 
-func printBanner(w io.Writer, addr, apiAddr string, workspace *runs.Workspace, run runs.Run, hostKeys []ssh.Signer, hostKeyDir string, cfg *config.Config) {
+func printBanner(w io.Writer, addr, apiAddr, files string, hostKeys []ssh.Signer, hostKeyDir string, cfg *config.Config) {
 	fmt.Fprintf(w, "sftpit is serving SFTP on %s\n", addr)
 	fmt.Fprintf(w, "  dashboard: http://%s/\n", apiAddr)
 	fmt.Fprintf(w, "  API: http://%s/api/\n", apiAddr)
@@ -378,15 +373,11 @@ func printBanner(w io.Writer, addr, apiAddr string, workspace *runs.Workspace, r
 	if len(cfg.ControlHosts) > 0 {
 		fmt.Fprintf(w, "  control hosts: %s\n", strings.Join(cfg.ControlHosts, ", "))
 	}
-	if workspace.Temporary() {
-		fmt.Fprintf(w, "  workspace: %s (deleted when sftpit stops)\n", workspace.Dir())
+	if cfg.FilesDir != "" {
+		fmt.Fprintf(w, "  files: %s (kept; resets leave them as they are)\n", files)
 	} else {
-		fmt.Fprintf(w, "  workspace: %s (kept, with its last five runs)\n", workspace.Dir())
+		fmt.Fprintf(w, "  files: %s (temporary; a reset restores the starting files)\n", files)
 	}
-	if cfg.HomeDir != "" {
-		fmt.Fprintf(w, "  files: %s, which resets leave as they are, since folders are mounted in it\n", cfg.HomeDir)
-	}
-	fmt.Fprintf(w, "  run: %s\n", run.ID)
 	if cfg.Scenario != "" {
 		fmt.Fprintf(w, "  scenario on: %s\n", cfg.Scenario)
 	}
@@ -407,13 +398,10 @@ func printBanner(w io.Writer, addr, apiAddr string, workspace *runs.Workspace, r
 		}
 		fmt.Fprintf(w, "  read-only: %s\n", strings.Join(paths, ", "))
 	}
-	switch {
-	case hostKeyDir != "":
+	if hostKeyDir != "" {
 		fmt.Fprintf(w, "  host keys, from %s:\n", hostKeyDir)
-	case workspace.Temporary():
+	} else {
 		fmt.Fprintln(w, "  host keys, new at every start:")
-	default:
-		fmt.Fprintln(w, "  host keys, from the workspace:")
 	}
 	for _, key := range hostKeys {
 		fmt.Fprintf(w, "    %s %s\n", key.PublicKey().Type(), ssh.FingerprintSHA256(key.PublicKey()))
@@ -430,9 +418,9 @@ func printBanner(w io.Writer, addr, apiAddr string, workspace *runs.Workspace, r
 	fmt.Fprintln(w, "Press Ctrl+C to stop.")
 }
 
-// serverInfo describes the server that serves SFTP on sftpAddr, from the
-// workspace dir, as the control API reports it.
-func serverInfo(cfg *config.Config, sftpAddr, dir string, hostKeys []ssh.Signer) control.Server {
+// serverInfo describes the server that serves SFTP on sftpAddr, with its
+// files in files, as the control API reports it.
+func serverInfo(cfg *config.Config, sftpAddr, files string, hostKeys []ssh.Signer) control.Server {
 	s := control.Server{
 		SFTPAddress:  sftpAddr,
 		Profile:      cfg.Profile.String(),
@@ -440,8 +428,8 @@ func serverInfo(cfg *config.Config, sftpAddr, dir string, hostKeys []ssh.Signer)
 		HostKeys:     hostKeysOf(hostKeys),
 		Users:        []control.User{},
 		ReadOnly:     []control.ReadOnly{},
-		Workspace:    dir,
-		KeepsFiles:   cfg.HomeDir != "",
+		Files:        files,
+		KeepsFiles:   cfg.FilesDir != "",
 	}
 	for _, u := range cfg.Users {
 		s.Users = append(s.Users, control.User{Name: u.Name, Home: u.Home, Password: u.Password != "", Keys: len(u.AuthorizedKeys)})

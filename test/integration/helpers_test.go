@@ -133,20 +133,16 @@ func startServer(tb testing.TB, via route, opts sftpproxy.Options) *server {
 // startLimitedServer is startServer with limits on the run's files.
 func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits backend.Limits) *server {
 	tb.Helper()
-	workspace, err := runs.OpenWorkspace(tb.TempDir())
+	workspace, err := runs.NewWorkspace()
 	if err != nil {
-		tb.Fatalf("OpenWorkspace: %v", err)
+		tb.Fatalf("NewWorkspace: %v", err)
 	}
 	tb.Cleanup(func() {
 		if err := workspace.Close(); err != nil {
 			tb.Errorf("close the workspace: %v", err)
 		}
 	})
-	run, err := workspace.NewRun(0, "")
-	if err != nil {
-		tb.Fatalf("NewRun: %v", err)
-	}
-	root, err := os.OpenRoot(run.Files)
+	root, err := os.OpenRoot(workspace.FilesDir())
 	if err != nil {
 		tb.Fatalf("OpenRoot: %v", err)
 	}
@@ -167,7 +163,7 @@ func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits
 		handler = runs.Handler(embedded, nil, config.Policy{}, nil, opts)
 	}
 	var sessions sync.WaitGroup
-	s := &server{files: run.Files, wait: sessions.Wait}
+	s := &server{files: workspace.FilesDir(), wait: sessions.Wait}
 	serveSession := handler
 	handler = func(ctx context.Context, conn *sshfront.Conn, channel io.ReadWriteCloser) error {
 		sessions.Add(1)
@@ -206,13 +202,12 @@ func startFaults(tb testing.TB, logger *slog.Logger, faults ...config.Fault) *se
 
 // startRuns starts runs with opts, as sftpit serve does, and serves them.
 // The server is the test user's, with the default storage limits, and logs
-// nowhere, unless opts says otherwise. The server it returns describes the
-// first run.
+// nowhere, unless opts says otherwise.
 func startRuns(tb testing.TB, opts runs.Options) (*runs.Manager, *server) {
 	tb.Helper()
-	workspace, err := runs.OpenWorkspace(tb.TempDir())
+	workspace, err := runs.NewWorkspace()
 	if err != nil {
-		tb.Fatalf("OpenWorkspace: %v", err)
+		tb.Fatalf("NewWorkspace: %v", err)
 	}
 	tb.Cleanup(func() {
 		if err := workspace.Close(); err != nil {
@@ -238,7 +233,7 @@ func startRuns(tb testing.TB, opts runs.Options) (*runs.Manager, *server) {
 			tb.Errorf("close the runs: %v", err)
 		}
 	})
-	s := &server{addr: serve(tb, m.Server()), files: m.Status().Run.Files, runs: m}
+	s := &server{addr: serve(tb, m.Server()), files: m.FilesDir(), runs: m}
 	// Pause waits for every connection's sessions to end, and Resume admits
 	// clients again.
 	s.wait = func() {

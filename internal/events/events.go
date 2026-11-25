@@ -228,9 +228,8 @@ type Decision struct {
 	Value       string   `json:"value,omitempty"`
 }
 
-// Run describes a run as it starts.
+// Run describes a run as it starts: the seed of its random decisions.
 type Run struct {
-	ID   string `json:"id"`
 	Seed string `json:"seed"`
 }
 

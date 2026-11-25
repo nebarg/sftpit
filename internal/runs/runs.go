@@ -1,12 +1,13 @@
-// Package runs serves the runs of a workspace. A Manager serves them one at
-// a time through its own SSH server, each run starting from a snapshot of
-// the seed, or serving a host directory as it is. It resets to the next run, and adds, switches and removes the
-// current run's faults, turns its scenarios on and off, releases its stalls
-// and gives its events and files. Each session passes through the proxy,
-// which can inject faults, on its way to the embedded backend, and the
-// connection hooks inject faults as clients connect and log in. The
-// workspace is a directory that one process at a time locks, holding the
-// host keys and the files of each run.
+// Package runs serves files through an SSH server of its own, as runs: a
+// run lasts from startup or a reset to the next reset, with faults of its
+// own. A Manager serves temporary files, restored from a snapshot of the
+// seed at each reset, or a host directory as it is. It resets, and adds,
+// switches and removes the current run's faults, turns its scenarios on
+// and off, releases its stalls and gives its events and files. Each session
+// passes through the proxy, which can inject faults, on its way to the
+// embedded backend, and the connection hooks inject faults as clients
+// connect and log in. The workspace is a temporary directory holding the
+// temporary files, the seed's snapshot and host keys of its own.
 package runs
 
 import (

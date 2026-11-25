@@ -58,7 +58,7 @@ func TestSnapshotSeedKeepsWhatEachRunStartsWith(t *testing.T) {
 		t.Fatal(err)
 	}
 	makeSeed(t, seed, map[string]string{"outgoing/orders.csv": "changed", "outgoing/new.csv": "new"})
-	files := restore(t, w, s)
+	files := restore(t, s)
 	for name, want := range map[string]string{"outgoing/orders.csv": "id,total\n", "Notes.TXT": "notes"} {
 		if b, err := os.ReadFile(filepath.Join(files, name)); err != nil || string(b) != want {
 			t.Errorf("the run's %s holds %q (%v), want %q", name, b, err, want)
@@ -92,7 +92,7 @@ func TestSnapshotSeedReplacesTheLastSnapshot(t *testing.T) {
 	if got := listTree(t, filepath.Join(w.Dir(), "fixtures", "seed")); !slices.Equal(got, []string{"b.txt"}) {
 		t.Errorf("the snapshot holds %v, want only the second seed", got)
 	}
-	if got := listTree(t, restore(t, w, s)); !slices.Equal(got, []string{"b.txt"}) {
+	if got := listTree(t, restore(t, s)); !slices.Equal(got, []string{"b.txt"}) {
 		t.Errorf("the run holds %v, want only the second seed", got)
 	}
 
@@ -143,7 +143,7 @@ func TestRestoreRefusesASnapshotThatHasChanged(t *testing.T) {
 			}
 			tt.change(t, filepath.Join(w.Dir(), "fixtures", "seed"))
 
-			embedded, files := newBackend(t, w)
+			embedded, files := newBackend(t)
 			if err := s.restore(embedded); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("Restore = %v, want %q", err, tt.want)
 			}
@@ -201,9 +201,9 @@ func makeSeed(t *testing.T, dir string, files map[string]string) {
 // closes and deletes.
 func tempWorkspace(t *testing.T) *Workspace {
 	t.Helper()
-	w, err := TempWorkspace()
+	w, err := NewWorkspace()
 	if err != nil {
-		t.Fatalf("TempWorkspace: %v", err)
+		t.Fatalf("NewWorkspace: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := w.Close(); err != nil {
@@ -213,15 +213,24 @@ func tempWorkspace(t *testing.T) *Workspace {
 	return w
 }
 
-// newBackend starts a run in w and returns a backend over its files, and
-// the directory they are in.
-func newBackend(t *testing.T, w *Workspace) (*backend.Embedded, string) {
+// newBackend returns a backend over files of a new directory, and the
+// directory, whose subdirectories the test's cleanup makes writable so
+// that it can delete them.
+func newBackend(t *testing.T) (*backend.Embedded, string) {
 	t.Helper()
-	run, err := w.NewRun(0, "")
-	if err != nil {
-		t.Fatalf("NewRun: %v", err)
-	}
-	root, err := os.OpenRoot(run.Files)
+	files := t.TempDir()
+	t.Cleanup(func() {
+		err := filepath.WalkDir(files, func(name string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				err = os.Chmod(name, 0o700)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	root, err := os.OpenRoot(files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,13 +239,14 @@ func newBackend(t *testing.T, w *Workspace) (*backend.Embedded, string) {
 	if err != nil {
 		t.Fatalf("backend.New: %v", err)
 	}
-	return embedded, run.Files
+	return embedded, files
 }
 
-// restore restores s into a new run in w, returning the run's files.
-func restore(t *testing.T, w *Workspace, s *fixtureSnapshot) string {
+// restore restores s into files of a new directory, and returns the
+// directory.
+func restore(t *testing.T, s *fixtureSnapshot) string {
 	t.Helper()
-	embedded, files := newBackend(t, w)
+	embedded, files := newBackend(t)
 	if err := s.restore(embedded); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -265,12 +275,8 @@ func listTree(t *testing.T, dir string) []string {
 // hold the workspace, which a snapshot would copy into itself, and seeds
 // within its fixtures, which replacing the snapshot would delete.
 func TestSnapshotSeedRefusesASeedThatOverlapsTheWorkspace(t *testing.T) {
-	parent := t.TempDir()
-	w, err := OpenWorkspace(filepath.Join(parent, "workspace"))
-	if err != nil {
-		t.Fatalf("OpenWorkspace: %v", err)
-	}
-	t.Cleanup(func() { w.Close() })
+	w := tempWorkspace(t)
+	parent := filepath.Dir(w.Dir())
 	seed := t.TempDir()
 	makeSeed(t, seed, map[string]string{"orders.csv": "id,total\n"})
 	s, err := w.snapshotSeed(seed)

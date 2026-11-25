@@ -29,8 +29,8 @@ func Explain(opts Options) ([]byte, error) {
 		ScenariosDir:  cfg.Scenarios.Dir(),
 		Server:        serverConfig{SFTPListen: cfg.SFTPListen, HTTPListen: cfg.HTTPListen, HostKey: cmp.Or(cfg.HostKeyDir, hostKeyWorkspace), ReplyOrder: cfg.ReplyOrder.String(), LegacyAlgorithms: cfg.LegacyAlgorithms},
 		Storage: storageConfig{
-			DataDir:       cfg.DataDir,
 			SeedDir:       cfg.SeedDir,
+			FilesDir:      r.filesDir,
 			MaxFileBytes:  &cfg.Limits.MaxFileBytes,
 			MaxTotalBytes: &cfg.Limits.MaxTotalBytes,
 			MaxFiles:      &cfg.Limits.MaxFiles,

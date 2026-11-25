@@ -164,7 +164,7 @@ curl http://127.0.0.1:8122/api/faults/deletes-fail-1
 curl -X POST -H 'Sftpit-Control: 1' http://127.0.0.1:8122/api/reset
 ```
 
-A reset removes every fault, disconnects every client, deletes what clients wrote and restores the starting files.
+A reset removes every fault, disconnects every client, deletes what clients wrote and restores the starting files. With [`--files-dir`](#running-sftpit), it leaves the files as they are.
 
 Every request that changes something must include the `Sftpit-Control` header, with any value. Browsers cannot send it from other websites, so a web page cannot change sftpit.
 
@@ -184,13 +184,13 @@ Every request that changes something must include the `Sftpit-Control` header, w
 | `PATCH /api/scenarios/{name}` | Turns a scenario on or off: `{"on": true}`. Turning it on again replaces its faults with new ones, counting from 0. |
 | `PUT /api/scenarios/{name}` | Saves a scenario as a file: `{"description": "...", "faults": [...]}`. If it is on, its faults are replaced with the new ones. Built-in and configured scenarios can't be changed (409). |
 | `DELETE /api/scenarios/{name}` | Deletes a saved scenario and removes its faults, answering 204. |
-| `POST /api/reset` | Removes every fault, scenarios' included, disconnects every client and restores the starting files, answering 204. |
+| `POST /api/reset` | Removes every fault, scenarios' included, disconnects every client and restores the starting files, unless the files are kept, answering 204. |
 | `POST /api/release` | Releases the requests `hold` faults are holding and the connections `freeze` faults are freezing. |
 | `GET /api/activity` | What clients did, as lines. `?limit=N` gives the latest N, 500 by default. |
 | `GET /api/files` | The server's files, with sizes, modes and times. `?path=/folder` lists one folder and what is in it; `?hash=true` adds SHA-256 hashes. |
 | `GET /api/files/content?path=…` | Downloads one file. |
-| `GET /api/status` | Whether the SFTP server is up, down or restarting. |
-| `GET /api/server` | How to connect: the SFTP address, users and host-key fingerprints. |
+| `GET /api/status` | Whether the SFTP server is up, down or restarting, and when it started or was last reset. |
+| `GET /api/server` | How to connect: the SFTP address, users and host-key fingerprints, and the folder of the files and whether it is kept. |
 
 Errors are answered as `{"error": "..."}`.
 
@@ -241,7 +241,7 @@ sftpit serve --sftp-listen 127.0.0.1:0 --http-listen 127.0.0.1:0 --ready-file ./
 {
   "sftp_address": "127.0.0.1:52341",
   "http_address": "127.0.0.1:52342",
-  "workspace": "/tmp/sftpit-2585468165",
+  "files": "/tmp/sftpit-2585468165/files",
   "host_keys": [{"type": "ssh-ed25519", "fingerprint": "SHA256:..."}, {"type": "ssh-rsa", "fingerprint": "SHA256:..."}]
 }
 ```
@@ -262,8 +262,8 @@ By default sftpit serves SFTP on `127.0.0.1:2122` and the dashboard and API on `
 |---|---|
 | `--sftp-listen ADDR`, `--http-listen ADDR` | Listen elsewhere. Addresses must be loopback, such as `127.0.0.1:2200`, except in a container. Port `0` picks a free port. |
 | `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise. Off by default. |
-| `--seed-dir DIR` | Start with a copy of the files in `DIR`. |
-| `--data-dir DIR` | Keep the workspace in `DIR` after sftpit stops. |
+| `--seed-dir DIR` | Start with a copy of the files in `DIR`, which a reset restores. |
+| `--files-dir DIR` | Serve the files in `DIR` and keep what clients write there, as a real server would. |
 | `--config FILE` | Read users and settings from a configuration file. |
 | `--scenario NAME` | Turn a [scenario](#scenarios) on at startup. |
 | `--log-level LEVEL` | `debug` adds a line for every SFTP request; `warn` and `error` log less. `info` is the default. |
@@ -283,7 +283,7 @@ Users can be given after the flags, in the form the `atmoz/sftp` image takes, so
 ```
 
 - Each user is `name:password`, optionally followed by `:uid:gid:folder,folder`.
-- Each of these users has a home of their own, `/home/<name>` in the run's files, which they see as `/`. The folders are made inside it at the start of every run, so two users who both ask for `upload` get one each. A user cannot reach other users' files.
+- Each of these users has a home of their own, `/home/<name>` in the files, which they see as `/`. The folders are made inside it at startup and at every reset, so two users who both ask for `upload` get one each. A user cannot reach other users' files.
 - To give such a user starting files, put them under `home/<name>/` in the seed folder.
 - In the Files view and the files API, their files appear under `/home/<name>/`, or under `/<name>/` while folders are mounted in the homes. Faults and read-only paths use the paths the client sends, such as `/upload`.
 - The `uid` and `gid` set who owns what the user creates while folders are mounted in the homes, as described in [Docker Compose](#running-sftpit). Otherwise they are accepted and not used.
@@ -295,20 +295,20 @@ Users can be given after the flags, in the form the `atmoz/sftp` image takes, so
 </details>
 
 <details>
-<summary><b>Starting files and the workspace</b></summary>
+<summary><b>Files</b></summary>
 
-With `--seed-dir`, sftpit copies the folder at startup, keeping permissions and modification times. A reset restores that copy, so clients never change the original folder. It may contain only folders and regular files.
+By default the files are temporary. They are in a temporary folder, deleted when sftpit stops, and a reset deletes what clients wrote. With `--seed-dir`, sftpit copies a folder at startup, keeping permissions and modification times, and a reset restores that copy, so clients never change the original folder. It may contain only folders and regular files.
 
-Files live in a workspace, a temporary folder deleted when sftpit stops. With `--data-dir`, sftpit keeps the workspace instead, with the files of its last five runs in `runs/<run>/fs/`. The folder must be empty or an existing sftpit workspace, and only one sftpit can use it at a time.
+With `--files-dir`, or `files_dir` in the configuration, sftpit serves the files in a folder of yours, as a real SFTP server would: what clients write stays there across resets and restarts. The folder must exist, and it cannot be used with `--seed-dir`.
 
-Files are stored in `fs/` under the names clients give them, so files added there by hand are served over SFTP, and uploads can be read from there. The API's file listing shows only folders and regular files. A file system that ignores case, such as the default one on macOS, makes names that differ only in case the same file; on Linux they stay distinct. On the default macOS file system, names that differ only in how an accented letter is encoded, such as é as one character or as e followed by a combining accent, are also the same file; on Linux they stay distinct.
+The banner names the folder of the files. Files are stored under the names clients give them, so files added there by hand are served over SFTP, and uploads can be read from there. The API's file listing shows only folders and regular files. A file system that ignores case, such as the default one on macOS, makes names that differ only in case the same file; on Linux they stay distinct. On the default macOS file system, names that differ only in how an accented letter is encoded, such as é as one character or as e followed by a combining accent, are also the same file; on Linux they stay distinct.
 
 </details>
 
 <details>
 <summary><b>Host keys</b></summary>
 
-sftpit keeps its host keys in `sftpit/hostkeys` in your user config folder (`~/Library/Application Support` on macOS, `~/.config` on Linux), so clients see the same fingerprints every time it starts. A workspace kept with `--data-dir` has keys of its own, and `host_key` in the configuration names another folder, such as one committed with a project. An Ed25519, an ECDSA (P-256) and an RSA key are created on first use, and a folder that has only the older two gains the ECDSA key at the next start.
+sftpit keeps its host keys in `sftpit/hostkeys` in your user config folder (`~/Library/Application Support` on macOS, `~/.config` on Linux), so clients see the same fingerprints every time it starts. `host_key` in the configuration names another folder, such as one committed with a project. An Ed25519, an ECDSA (P-256) and an RSA key are created on first use, and a folder that has only the older two gains the ECDSA key at the next start.
 
 In the container profile, when the configuration does not set `host_key`, sftpit serves the keys it finds at `/etc/ssh/ssh_host_ed25519_key`, `/etc/ssh/ssh_host_ecdsa_key` and `/etc/ssh/ssh_host_rsa_key` instead, as the `atmoz/sftp` image does. It serves only the ones present and never writes to `/etc/ssh`. If none is present, the keys are chosen as described above.
 
@@ -342,18 +342,18 @@ Add the service to the project's `docker-compose.yml`, as [`examples/compose`](e
 - The image listens for SFTP on port 22, as the `atmoz/sftp` image does.
 - A setup written for the `atmoz/sftp` image can keep its `command`, such as `command: foo:pass:1001:100:upload`, and its `SFTP_USERS` variable, since sftpit reads [users on the command line](#running-sftpit) and `SFTP_USERS` in the same form.
 - Public keys in files mounted in `/home/<name>/.ssh/keys/`, such as `/home/<name>/.ssh/keys/id_ed25519.pub`, are the login keys of a user given in that form, and the password may be left empty. Hidden files are skipped. A file that cannot be read stops sftpit from starting. sftpit warns when it starts about lines that are not public keys, which it skips, and about key options such as `from=`, which it does not apply.
-- Folders mounted in a home, such as `./upload:/home/foo/upload`, are served as they are, as with the `atmoz/sftp` image, so uploads land in the mounted folder. While any folder is mounted in `/home`, every run serves `/home` itself rather than files of its own:
+- Folders mounted in a home, such as `./upload:/home/foo/upload`, are served as they are, as with the `atmoz/sftp` image, so uploads land in the mounted folder. While any folder is mounted in `/home`, sftpit serves `/home` itself as if it were given with `--files-dir`:
   - a reset turns every fault off but leaves the files as they are, and the files outlive the container;
   - the Files view and the files API show a home as `/<name>/`;
   - `--seed-dir` cannot be used.
 
-  Mounting only login keys in `.ssh` keeps runs that restore their starting files.
+  Mounting only login keys in `.ssh` keeps the files temporary.
 - The image runs as root, as the `atmoz/sftp` image does, so that it can write to mounted folders. What a user given in that form creates in them belongs to their `uid` and `gid`. A user with no `uid` gets one from 1000 upward, and a user with no `gid` gets group 100 (`users`), as the `atmoz/sftp` image picks them. The folders in a user's entry are made, if missing, with the user's `uid` and group 100, and the homes belong to root. Users from a configuration file leave what they create to root. With `user` set, sftpit runs as that user and cannot set owners, and says so when it starts. Docker on macOS may not keep the owners set in a folder mounted from the Mac, which then shows every file as root's in the container and as the Mac user's on the Mac.
 - To run another command in the image, such as `version`, override the entrypoint: `docker run --rm --entrypoint /usr/local/bin/sftpit sftpit:local version`.
 - Host keys mounted at `/etc/ssh/ssh_host_ed25519_key`, `/etc/ssh/ssh_host_ecdsa_key` and `/etc/ssh/ssh_host_rsa_key`, as for the `atmoz/sftp` image, are used when present. Only the ones present are served, and the key files must be readable by the user the container runs as. A key that cannot be read or parsed stops sftpit from starting.
 - `--control-host sftpit` lets the API answer requests addressed to `sftpit`, so any container on the network can turn faults on.
 - `user` runs sftpit as you, so it can create the host keys in `sftpit/hostkeys` on the first start. Commit them so everyone sees the same fingerprints.
-- The workspace is temporary. Mount a folder and pass `--data-dir` to keep it.
+- The files are temporary. Mount a folder and pass `--files-dir` to keep them.
 
 </details>
 
@@ -373,8 +373,8 @@ server:
   legacy_algorithms: false # optional; true is the same as --legacy-algorithms
 
 storage:
-  data_dir: "./sandbox-data" # optional; keep the workspace
-  seed_dir: "./seed" # optional; starting files
+  seed_dir: "./seed" # optional; starting files, which a reset restores
+  # files_dir: "./sftp-files" # optional; serve and keep this folder's files, instead of seed_dir
   # Limits on the files clients write, shown with their defaults:
   max_file_bytes: 1073741824 # 1 GiB
   max_total_bytes: 4294967296 # 4 GiB

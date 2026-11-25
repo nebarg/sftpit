@@ -65,8 +65,10 @@ func TestServeTransfersFilesAndCleansUp(t *testing.T) {
 	if strings.Contains(stderr, "level=WARN") || strings.Contains(stderr, "level=ERROR") {
 		t.Errorf("stopping with a client connected logged a warning or an error:\n%s", stderr)
 	}
-	if _, err := os.Stat(s.workspace); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("workspace %s still exists after shutdown (%v)", s.workspace, err)
+	// The temporary files are in the workspace.
+	workspace := filepath.Dir(s.files())
+	if _, err := os.Stat(workspace); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("workspace %s still exists after shutdown (%v)", workspace, err)
 	}
 }
 
@@ -325,7 +327,7 @@ func TestServeServesTheHomesWhenAFolderIsMountedInOne(t *testing.T) {
 	withMountTable(t, filepath.Join(homes, "foo", "upload"))
 
 	s := startServe(t, "--profile", "container", "foo:pass:::upload,in")
-	if want := "  files: " + homes + ", which resets leave as they are, since folders are mounted in it\n"; !strings.Contains(s.stdout.String(), want) {
+	if want := "  files: " + homes + " (kept; resets leave them as they are)\n"; !strings.Contains(s.stdout.String(), want) {
 		t.Errorf("the banner lacks %q:\n%s", want, s.stdout.String())
 	}
 	if want := "warning: not running as root"; (os.Geteuid() != 0) != strings.Contains(s.stderr.String(), want) {
@@ -680,57 +682,46 @@ scenarios:
 	}
 }
 
-func TestServeKeepsADataDirectory(t *testing.T) {
-	dataDir := filepath.Join(t.TempDir(), "sandbox-data")
+func TestServeKeepsTheFilesOfAFilesDirectory(t *testing.T) {
+	files := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(files, "outgoing", "orders.csv"), "id,total\n")
 
-	first := startServe(t, "--data-dir", dataDir)
-	if out := first.stdout.String(); !strings.Contains(out, "workspace: "+dataDir+" (kept, with its last five runs)") || !strings.Contains(out, "host keys, from the workspace:") {
-		t.Errorf("banner does not say the workspace, and its host keys, are kept:\n%s", out)
+	first := startServe(t, "--files-dir", files)
+	if want := "  files: " + files + " (kept; resets leave them as they are)\n"; !strings.Contains(first.stdout.String(), want) {
+		t.Errorf("the banner lacks %q:\n%s", want, first.stdout.String())
 	}
 	c := first.dial(t, "test", "test")
-	f, err := c.Create("/orders.csv")
+	if err := c.Remove("/outgoing/orders.csv"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	f, err := c.Create("/uploaded.csv")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := f.Write([]byte("id,total\n")); err != nil {
-		t.Fatalf("upload: %v", err)
-	}
 	f.Close()
+	requestJSONStatus(t, "POST", "http://"+first.apiAddr+"/api/reset", "", http.StatusNoContent)
+	if got := requestJSON(t, "http://"+first.apiAddr+"/api/server"); got["keeps_files"] != true || got["files"] != files {
+		t.Errorf("the server = %v, want keeps_files true and the files in %s", got, files)
+	}
 	if code := first.stop(t); code != exitOK {
 		t.Fatalf("exit code = %d, want %d\nstderr:\n%s", code, exitOK, first.stderr.String())
 	}
-	if got, err := os.ReadFile(filepath.Join(first.files(), "orders.csv")); err != nil || string(got) != "id,total\n" {
-		t.Errorf("the first run's upload is %q (%v) after it stopped, want it kept", got, err)
-	}
 
-	second := startServe(t, "--data-dir", dataDir)
-	if second.run == first.run {
-		t.Errorf("both starts ran %s, want a new run each time", first.run)
+	second := startServe(t, "--files-dir", files)
+	c = second.dial(t, "test", "test")
+	if _, err := c.Stat("/uploaded.csv"); err != nil {
+		t.Errorf("after a reset and a restart, the upload is gone (%v)", err)
 	}
-	if _, err := second.dial(t, "test", "test").Stat("/orders.csv"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the second run sees the first run's upload (%v), want it to start empty", err)
-	}
-	second.stop(t)
-	if a, b := fingerprints(first.stdout.String()), fingerprints(second.stdout.String()); a != b {
-		t.Errorf("host keys changed between runs: %v then %v", a, b)
+	if _, err := c.Stat("/outgoing/orders.csv"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after a reset and a restart, the removed file is back (%v)", err)
 	}
 }
 
-func TestServeRefusesUnusableDataDirectories(t *testing.T) {
-	notEmpty := t.TempDir()
-	testutil.WriteFile(t, filepath.Join(notEmpty, "notes.txt"), "keep me")
+func TestServeRefusesASeedWithAFilesDirectory(t *testing.T) {
 	var stdout, stderr testutil.SyncBuffer
-	code := run(commandContext(t), []string{"serve", "--sftp-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0", "--data-dir", notEmpty}, &stdout, &stderr)
-	if code != exitUsage || !strings.Contains(stderr.String(), "is not empty: not an sftpit workspace") {
-		t.Errorf("a directory with other files: exit %d, stderr %q", code, stderr.String())
-	}
-
-	inUse := t.TempDir()
-	startServe(t, "--data-dir", inUse)
-	stderr = testutil.SyncBuffer{}
-	code = run(commandContext(t), []string{"serve", "--sftp-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0", "--data-dir", inUse}, &stdout, &stderr)
-	if code != exitFailure || !strings.Contains(stderr.String(), "workspace in use by another sftpit process") {
-		t.Errorf("a workspace in use: exit %d, stderr %q", code, stderr.String())
+	code := run(commandContext(t), []string{"serve", "--sftp-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0", "--files-dir", t.TempDir(), "--seed-dir", t.TempDir()}, &stdout, &stderr)
+	if code != exitUsage || !strings.Contains(stderr.String(), "seed_dir can't be used with files_dir, which is served as it is") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
 	}
 }
 
@@ -784,19 +775,16 @@ func TestServeResetsThroughTheControlAPI(t *testing.T) {
 		t.Fatalf("Remove: %v", err)
 	}
 	api := "http://" + s.apiAddr + "/api"
-	if status := requestJSON(t, api+"/status"); status["run"].(map[string]any)["id"] != s.run {
-		t.Errorf("status = %v, want the run in the banner, %s", status, s.run)
-	}
+	started, _ := requestJSON(t, api+"/status")["started"].(string)
 
 	requestJSONStatus(t, "POST", api+"/reset", "", http.StatusNoContent)
-	next, _ := requestJSON(t, api+"/status")["run"].(map[string]any)["id"].(string)
-	if next == "" || next == s.run {
-		t.Fatalf("after a reset the run is %q, want a new one", next)
+	if next, _ := requestJSON(t, api+"/status")["started"].(string); next == "" || next == started {
+		t.Fatalf("after a reset the status says it started at %q, want a time after %q", next, started)
 	}
 	if _, err := s.dial(t, "test", "test").Stat("/orders.csv"); err != nil {
-		t.Errorf("the next run lacks the seeded file: %v", err)
+		t.Errorf("after a reset the seeded file is missing: %v", err)
 	}
-	if want := "msg=reset run=" + next; !strings.Contains(s.stderr.String(), want) {
+	if want := "msg=reset\n"; !strings.Contains(s.stderr.String(), want) {
 		t.Errorf("stderr lacks %q:\n%s", want, s.stderr.String())
 	}
 }
@@ -893,8 +881,8 @@ func TestServeReportsHowToConnectAndServesTheDashboard(t *testing.T) {
 	}
 
 	server := requestJSON(t, "http://"+s.apiAddr+"/api/server")
-	if server["sftp_address"] != s.addr || server["profile"] != "loopback" || server["workspace"] != s.workspace {
-		t.Errorf("server = %v, want %s in the loopback profile, with workspace %s", server, s.addr, s.workspace)
+	if server["sftp_address"] != s.addr || server["profile"] != "loopback" || server["files"] != s.files() || server["keeps_files"] != false {
+		t.Errorf("server = %v, want %s in the loopback profile, with temporary files in %s", server, s.addr, s.files())
 	}
 	if login, _ := server["default_login"].(map[string]any); login["user"] != "test" || login["password"] != "test" {
 		t.Errorf("default_login = %v, want test/test", server["default_login"])
@@ -1044,11 +1032,11 @@ func TestServeFailsClearlyOnAnOccupiedPort(t *testing.T) {
 
 	occupied := ln.Addr().String()
 	for _, setting := range []string{"sftp_listen", "http_listen"} {
-		// A busy port must fail before the workspace changes, so that a kept
-		// run is never pruned for a run that never served.
-		dataDir := t.TempDir()
+		// A busy port must fail before anything is made.
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
 		var stdout, stderr testutil.SyncBuffer
-		args := []string{"serve", "--sftp-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0", "--data-dir", dataDir, "--" + strings.ReplaceAll(setting, "_", "-"), occupied}
+		args := []string{"serve", "--sftp-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0", "--" + strings.ReplaceAll(setting, "_", "-"), occupied}
 		code := run(commandContext(t), args, &stdout, &stderr)
 		if code != exitFailure {
 			t.Errorf("%s: exit code = %d, want %d", setting, code, exitFailure)
@@ -1056,8 +1044,8 @@ func TestServeFailsClearlyOnAnOccupiedPort(t *testing.T) {
 		if !strings.Contains(stderr.String(), setting+": listen tcp") || !strings.Contains(stderr.String(), "address already in use") {
 			t.Errorf("%s: stderr = %q, want the listen error, naming the setting", setting, stderr.String())
 		}
-		if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
-			t.Errorf("%s: the data directory holds %v (%v), want it untouched", setting, entries, err)
+		if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+			t.Errorf("%s: the temporary directory holds %v (%v), want nothing made", setting, entries, err)
 		}
 	}
 }

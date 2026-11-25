@@ -17,17 +17,17 @@ import (
 
 // readyFile is what serve writes to --ready-file once it listens, so that a
 // test harness, or another sftpit command, can find it. It holds only what
-// stays the same while serve runs, and no secrets; the current run comes
-// from the control API.
+// stays the same while serve runs, and no secrets; the server's status
+// comes from the control API.
 type readyFile struct {
 	SFTPAddress string            `json:"sftp_address"`
 	HTTPAddress string            `json:"http_address"`
-	Workspace   string            `json:"workspace"`
+	Files       string            `json:"files"`
 	HostKeys    []control.HostKey `json:"host_keys"`
 }
 
-func newReadyFile(sftpAddr, httpAddr, workspace string, hostKeys []ssh.Signer) readyFile {
-	return readyFile{SFTPAddress: sftpAddr, HTTPAddress: httpAddr, Workspace: workspace, HostKeys: hostKeysOf(hostKeys)}
+func newReadyFile(sftpAddr, httpAddr, files string, hostKeys []ssh.Signer) readyFile {
+	return readyFile{SFTPAddress: sftpAddr, HTTPAddress: httpAddr, Files: files, HostKeys: hostKeysOf(hostKeys)}
 }
 
 // readReadyFile reads the ready file name. It fails with a "not a ready
@@ -50,7 +50,7 @@ func readReadyFile(name string) (readyFile, error) {
 
 // complete reports whether rf has every field that serve writes.
 func (rf readyFile) complete() bool {
-	return rf.SFTPAddress != "" && rf.HTTPAddress != "" && rf.Workspace != "" && len(rf.HostKeys) > 0
+	return rf.SFTPAddress != "" && rf.HTTPAddress != "" && rf.Files != "" && len(rf.HostKeys) > 0
 }
 
 // prepareReadyFile checks that serve can write a ready file at name, and

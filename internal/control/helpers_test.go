@@ -30,9 +30,9 @@ var configured = map[string]config.Scenario{"own": {Description: "Stats fail.", 
 // their control API.
 func start(t *testing.T, opts runs.Options) (*runs.Manager, http.Handler) {
 	t.Helper()
-	w, err := runs.TempWorkspace()
+	w, err := runs.NewWorkspace()
 	if err != nil {
-		t.Fatalf("TempWorkspace: %v", err)
+		t.Fatalf("NewWorkspace: %v", err)
 	}
 	t.Cleanup(func() { w.Close() })
 	_, key, err := ed25519.GenerateKey(rand.Reader)

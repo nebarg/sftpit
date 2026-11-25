@@ -19,9 +19,10 @@ func TestOpenSSHAcrossAReset(t *testing.T) {
 	t.Parallel()
 	sftpPath := openSSHOrSkip(t)
 
-	seed := t.TempDir()
-	writeFile(t, filepath.Join(seed, "orders.csv"), []byte("id,total\n"))
-	m, srv := startRuns(t, runs.Options{SeedDir: seed})
+	// Kept files let the test see the upload stop at the reset.
+	files := t.TempDir()
+	writeFile(t, filepath.Join(files, "orders.csv"), []byte("id,total\n"))
+	m, srv := startRuns(t, runs.Options{FilesDir: files})
 	if _, err := m.AddFault(config.Fault{Steps: []string{"write"}, Do: "wait", Seconds: new(0.01)}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestOpenSSHAcrossAReset(t *testing.T) {
 	}
 
 	out, err := openSSH(t, sftpPath, srv, work, "ls -1\n")
-	if err != nil || !strings.Contains(string(out), "orders.csv") || strings.Contains(string(out), "big.bin") {
-		t.Errorf("sftp in the next run = %v, want only the seed's file:\n%s", err, out)
+	if err != nil || !strings.Contains(string(out), "orders.csv") || !strings.Contains(string(out), "big.bin") {
+		t.Errorf("sftp after the reset = %v, want the kept files:\n%s", err, out)
 	}
 }
