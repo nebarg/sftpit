@@ -3,13 +3,11 @@ package runs
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"time"
@@ -17,69 +15,50 @@ import (
 	"github.com/nebarg/sftpit/internal/backend"
 )
 
-const (
-	// seedDir holds the snapshot of the seed in a workspace, and
-	// seedManifest describes it.
-	seedDir      = "fixtures/seed"
-	seedManifest = "fixtures/seed.json"
-)
+// seedDir holds the snapshot of the seed in a workspace.
+const seedDir = "seed"
 
-// fixtureSnapshot is a snapshot of the seed that each run of a workspace
-// starts from.
+// fixtureSnapshot is a snapshot of the seed that each run starts from: a
+// copy of the seed's files, and what they were when copied.
 type fixtureSnapshot struct {
-	dir      string
-	manifest manifest
+	dir string
+
+	// source is the directory the snapshot was taken from.
+	source string
+
+	// files describe the snapshot's regular files, in lexical order.
+	files []seedFile
 }
 
-// manifest is the content of seed.json, which records what a snapshot
-// holds.
-type manifest struct {
-	// Source is the directory the snapshot was taken from.
-	Source  string         `json:"source"`
-	Entries []fixtureEntry `json:"entries"`
+// seedFile describes a regular file of a snapshot, by its slash-separated
+// path.
+type seedFile struct {
+	path    string
+	modTime string
+	size    int64
+	sha256  string
 }
 
-// fixtureEntry describes a directory or regular file of a snapshot.
-type fixtureEntry struct {
-	Path    string `json:"path"`
-	Type    string `json:"type"`
-	Mode    string `json:"mode"`
-	ModTime string `json:"mtime"`
-	Size    int64  `json:"size,omitempty"`
-	SHA256  string `json:"sha256,omitempty"`
-}
-
-// snapshotSeed replaces the workspace's seed snapshot with a copy of the
-// directories and regular files under the host directory src, with their
-// permission bits and modification times, and a manifest of what it holds,
-// with each file's size and SHA-256. Runs restore their files from the
-// snapshot, so later changes to src reach none of them. An entry that is
-// neither a directory nor a regular file is an error wrapping
-// backend.ErrUnsupportedFile, and a src that holds the workspace or lies
-// within its fixtures is refused with ErrSeedOverlapsWorkspace, and a src
-// that does not exist with an error wrapping fs.ErrNotExist, before anything
-// changes. An empty src removes the snapshot and returns nil.
+// snapshotSeed copies the directories and regular files under the host
+// directory src into the workspace, with their permission bits and
+// modification times, and describes each file with its size and SHA-256.
+// Runs restore their files from the snapshot, so later changes to src reach
+// none of them. An entry that is neither a directory nor a regular file is
+// an error wrapping backend.ErrUnsupportedFile, and a src that holds the
+// workspace is refused with ErrSeedOverlapsWorkspace, and a src that does
+// not exist with an error wrapping fs.ErrNotExist. An empty src takes no
+// snapshot and returns nil.
 func (w *Workspace) snapshotSeed(src string) (*fixtureSnapshot, error) {
-	if src != "" {
-		// A src that does not exist yet could come to exist below, within
-		// the snapshot, unnoticed by the check of the overlap.
-		if _, err := os.Stat(src); err != nil {
-			return nil, fmt.Errorf("runs: snapshot the seed: %w", err)
-		}
-		if within(w.dir, src) || within(src, filepath.Join(w.dir, filepath.FromSlash(path.Dir(seedDir)))) {
-			return nil, fmt.Errorf("runs: seed %s: %w", src, ErrSeedOverlapsWorkspace)
-		}
-	}
-	if err := removeAll(w.root, seedDir); err != nil {
-		return nil, fmt.Errorf("runs: remove the seed snapshot: %w", err)
-	}
-	if err := w.root.Remove(seedManifest); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("runs: remove the seed snapshot: %w", err)
-	}
 	if src == "" {
 		return nil, nil
 	}
-	if err := w.root.MkdirAll(seedDir, 0o700); err != nil {
+	if _, err := os.Stat(src); err != nil {
+		return nil, fmt.Errorf("runs: snapshot the seed: %w", err)
+	}
+	if within(w.dir, src) {
+		return nil, fmt.Errorf("runs: seed %s: %w", src, ErrSeedOverlapsWorkspace)
+	}
+	if err := w.root.Mkdir(seedDir, 0o700); err != nil {
 		return nil, fmt.Errorf("runs: snapshot the seed: %w", err)
 	}
 	dst, err := w.root.OpenRoot(seedDir)
@@ -90,78 +69,19 @@ func (w *Workspace) snapshotSeed(src string) (*fixtureSnapshot, error) {
 	if err := copyTree(src, dst); err != nil {
 		return nil, fmt.Errorf("runs: snapshot the seed: %w", err)
 	}
-	entries, err := describeTree(dst)
+	files, err := describeFiles(dst)
 	if err != nil {
 		return nil, fmt.Errorf("runs: snapshot the seed: %w", err)
 	}
-
-	m := manifest{Source: src, Entries: entries}
-	if err := writeJSON(w.root, seedManifest, m); err != nil {
-		return nil, fmt.Errorf("runs: record the seed snapshot: %w", err)
-	}
-	return &fixtureSnapshot{dir: filepath.Join(w.dir, filepath.FromSlash(seedDir)), manifest: m}, nil
+	return &fixtureSnapshot{dir: filepath.Join(w.dir, seedDir), source: src, files: files}, nil
 }
 
-// writeJSON writes v, indented, to the file name under root.
-func writeJSON(root *os.Root, name string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return root.WriteFile(name, append(b, '\n'), 0o600)
-}
-
-// restore copies the snapshot into embedded, once it has checked that the
-// snapshot still holds what its manifest records.
+// restore copies the snapshot into embedded.
 func (s *fixtureSnapshot) restore(embedded *backend.Embedded) error {
-	if err := s.check(); err != nil {
-		return err
-	}
 	if err := embedded.Seed(s.dir); err != nil {
-		return fmt.Errorf("runs: restore the seed snapshot of %s: %w", s.manifest.Source, err)
+		return fmt.Errorf("runs: restore the seed snapshot of %s: %w", s.source, err)
 	}
 	return nil
-}
-
-// check reports a difference between the snapshot and its manifest: an
-// entry gone or added if there is one, since that changes its directory
-// too, or else the first entry that has changed.
-func (s *fixtureSnapshot) check() error {
-	root, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return fmt.Errorf("runs: check the seed snapshot: %w", err)
-	}
-	defer root.Close()
-	got, err := describeTree(root)
-	if err != nil {
-		return fmt.Errorf("runs: check the seed snapshot: %w", err)
-	}
-	want := s.manifest.Entries
-	gotByPath, wantByPath := byPath(got), byPath(want)
-	for _, e := range want {
-		if _, ok := gotByPath[e.Path]; !ok {
-			return fmt.Errorf("runs: %s has gone from the seed snapshot in %s", e.Path, s.dir)
-		}
-	}
-	for _, e := range got {
-		if _, ok := wantByPath[e.Path]; !ok {
-			return fmt.Errorf("runs: %s has been added to the seed snapshot in %s", e.Path, s.dir)
-		}
-	}
-	for _, e := range want {
-		if gotByPath[e.Path] != e {
-			return fmt.Errorf("runs: %s has changed in the seed snapshot in %s", e.Path, s.dir)
-		}
-	}
-	return nil
-}
-
-func byPath(entries []fixtureEntry) map[string]fixtureEntry {
-	m := make(map[string]fixtureEntry, len(entries))
-	for _, e := range entries {
-		m[e.Path] = e
-	}
-	return m
 }
 
 // copyTree copies the directories and regular files under the host
@@ -234,36 +154,25 @@ func copyMetadata(srcRoot, dst *os.Root, name string) error {
 	return dst.Chtimes(name, info.ModTime(), info.ModTime())
 }
 
-// describeTree describes every directory and regular file under root, in
-// lexical order. It describes what root holds, as root's filesystem stores
-// it, so that a later description of the same files is equal.
-func describeTree(root *os.Root) ([]fixtureEntry, error) {
-	var entries []fixtureEntry
+// describeFiles describes every regular file under root, in lexical order.
+func describeFiles(root *os.Root) ([]seedFile, error) {
+	var files []seedFile
 	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || name == "." {
+		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		e := fixtureEntry{Path: name, Mode: fmt.Sprintf("%04o", info.Mode().Perm()), ModTime: info.ModTime().UTC().Format(time.RFC3339Nano)}
-		switch {
-		case d.IsDir():
-			e.Type = "dir"
-		case d.Type().IsRegular():
-			e.Type = "file"
-			e.Size = info.Size()
-			if e.SHA256, err = hashFile(root, name); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("%s: %w", name, backend.ErrUnsupportedFile)
+		f := seedFile{path: name, modTime: info.ModTime().UTC().Format(time.RFC3339Nano), size: info.Size()}
+		if f.sha256, err = hashFile(root, name); err != nil {
+			return err
 		}
-		entries = append(entries, e)
+		files = append(files, f)
 		return nil
 	})
-	return entries, err
+	return files, err
 }
 
 func hashFile(root *os.Root, name string) (string, error) {

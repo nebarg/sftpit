@@ -3,7 +3,6 @@ package runs
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -29,28 +28,13 @@ func TestSnapshotSeedKeepsWhatEachRunStartsWith(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SnapshotSeed: %v", err)
 	}
-	var m map[string]any
-	b, err := os.ReadFile(filepath.Join(w.Dir(), "fixtures", "seed.json"))
-	if err != nil || json.Unmarshal(b, &m) != nil {
-		t.Fatalf("seed.json = %s (%v)", b, err)
-	}
-	if m["source"] != seed {
-		t.Errorf("seed.json names the source %v, want %s", m["source"], seed)
-	}
-	var paths []string
-	for _, e := range m["entries"].([]any) {
-		paths = append(paths, e.(map[string]any)["path"].(string))
-	}
-	if want := []string{"Notes.TXT", "empty", "outgoing", "outgoing/orders.csv"}; !slices.Equal(paths, want) {
-		t.Errorf("seed.json lists %v, want %v", paths, want)
-	}
-	orders := m["entries"].([]any)[3].(map[string]any)
 	sum := sha256.Sum256([]byte("id,total\n"))
-	if orders["type"] != "file" || orders["size"] != 9.0 || orders["mode"] != "0640" || orders["sha256"] != hex.EncodeToString(sum[:]) || orders["mtime"] != "2026-03-04T05:06:07Z" {
-		t.Errorf("seed.json describes orders.csv as %v", orders)
+	want := []seedFile{
+		{path: "Notes.TXT", modTime: s.files[0].modTime, size: 5, sha256: s.files[0].sha256},
+		{path: "outgoing/orders.csv", modTime: "2026-03-04T05:06:07Z", size: 9, sha256: hex.EncodeToString(sum[:])},
 	}
-	if dir := m["entries"].([]any)[2].(map[string]any); dir["type"] != "dir" || dir["mode"] != "0555" || dir["sha256"] != nil {
-		t.Errorf("seed.json describes outgoing as %v", dir)
+	if s.source != seed || !slices.Equal(s.files, want) {
+		t.Errorf("the snapshot of %s describes %+v, want the seed %s with %+v", s.source, s.files, seed, want)
 	}
 
 	// Later changes to the seed reach no run.
@@ -72,85 +56,6 @@ func TestSnapshotSeedKeepsWhatEachRunStartsWith(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(files, "empty")); err != nil || !info.IsDir() {
 		t.Errorf("the run lacks the empty directory (%v)", err)
-	}
-}
-
-func TestSnapshotSeedReplacesTheLastSnapshot(t *testing.T) {
-	first, second := t.TempDir(), t.TempDir()
-	makeSeed(t, first, map[string]string{"locked/a.txt": "a"})
-	testutil.SetMetadata(t, filepath.Join(first, "locked"), 0o555, time.Now())
-	makeSeed(t, second, map[string]string{"b.txt": "b"})
-	w := tempWorkspace(t)
-
-	if _, err := w.snapshotSeed(first); err != nil {
-		t.Fatalf("SnapshotSeed: %v", err)
-	}
-	s, err := w.snapshotSeed(second)
-	if err != nil {
-		t.Fatalf("SnapshotSeed over a snapshot with a read-only directory: %v", err)
-	}
-	if got := listTree(t, filepath.Join(w.Dir(), "fixtures", "seed")); !slices.Equal(got, []string{"b.txt"}) {
-		t.Errorf("the snapshot holds %v, want only the second seed", got)
-	}
-	if got := listTree(t, restore(t, s)); !slices.Equal(got, []string{"b.txt"}) {
-		t.Errorf("the run holds %v, want only the second seed", got)
-	}
-
-	if s, err := w.snapshotSeed(""); s != nil || err != nil {
-		t.Fatalf("SnapshotSeed without a seed = %v, %v, want no seed", s, err)
-	}
-	if got := listTree(t, filepath.Join(w.Dir(), "fixtures")); len(got) != 0 {
-		t.Errorf("fixtures holds %v without a seed, want nothing", got)
-	}
-}
-
-func TestRestoreRefusesASnapshotThatHasChanged(t *testing.T) {
-	tests := []struct {
-		name   string
-		change func(t *testing.T, snapshot string)
-		want   string
-	}{
-		{"changed content", func(t *testing.T, snapshot string) {
-			t.Helper()
-			testutil.WriteFile(t, filepath.Join(snapshot, "in", "a.txt"), "A")
-		}, "in/a.txt has changed in the seed snapshot"},
-		{"a changed mode", func(t *testing.T, snapshot string) {
-			t.Helper()
-			if err := os.Chmod(filepath.Join(snapshot, "in"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}, "in has changed in the seed snapshot"},
-		{"a removed file", func(t *testing.T, snapshot string) {
-			t.Helper()
-			if err := os.Remove(filepath.Join(snapshot, "in", "a.txt")); err != nil {
-				t.Fatal(err)
-			}
-		}, "in/a.txt has gone from the seed snapshot"},
-		{"an added file", func(t *testing.T, snapshot string) {
-			t.Helper()
-			testutil.WriteFile(t, filepath.Join(snapshot, "in", "b.txt"), "b")
-		}, "in/b.txt has been added to the seed snapshot"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			seed := t.TempDir()
-			makeSeed(t, seed, map[string]string{"in/a.txt": "a"})
-			testutil.SetMetadata(t, filepath.Join(seed, "in"), 0o755, time.Now())
-			w := tempWorkspace(t)
-			s, err := w.snapshotSeed(seed)
-			if err != nil {
-				t.Fatalf("SnapshotSeed: %v", err)
-			}
-			tt.change(t, filepath.Join(w.Dir(), "fixtures", "seed"))
-
-			embedded, files := newBackend(t)
-			if err := s.restore(embedded); err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("Restore = %v, want %q", err, tt.want)
-			}
-			if got := listTree(t, files); len(got) != 0 {
-				t.Errorf("the refused restore left %v", got)
-			}
-		})
 	}
 }
 
@@ -272,25 +177,13 @@ func listTree(t *testing.T, dir string) []string {
 }
 
 // TestSnapshotSeedRefusesASeedThatOverlapsTheWorkspace checks seeds that
-// hold the workspace, which a snapshot would copy into itself, and seeds
-// within its fixtures, which replacing the snapshot would delete.
+// hold the workspace, which a snapshot would copy into itself.
 func TestSnapshotSeedRefusesASeedThatOverlapsTheWorkspace(t *testing.T) {
 	w := tempWorkspace(t)
-	parent := filepath.Dir(w.Dir())
-	seed := t.TempDir()
-	makeSeed(t, seed, map[string]string{"orders.csv": "id,total\n"})
-	s, err := w.snapshotSeed(seed)
-	if err != nil {
-		t.Fatalf("snapshotSeed: %v", err)
-	}
-
-	for _, src := range []string{parent, w.Dir(), filepath.Join(w.Dir(), "fixtures"), filepath.Join(w.Dir(), "fixtures", "seed")} {
+	for _, src := range []string{filepath.Dir(w.Dir()), w.Dir()} {
 		if _, err := w.snapshotSeed(src); !errors.Is(err, ErrSeedOverlapsWorkspace) {
 			t.Errorf("snapshotSeed(%s) = %v, want ErrSeedOverlapsWorkspace", src, err)
 		}
-	}
-	if err := s.check(); err != nil {
-		t.Errorf("the refused seeds changed the snapshot: %v", err)
 	}
 }
 

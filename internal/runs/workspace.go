@@ -10,9 +10,8 @@ import (
 )
 
 // ErrSeedOverlapsWorkspace reports a seed directory that holds the
-// workspace or lies within its fixtures, so that snapshotting it would copy
-// it into itself or delete it.
-var ErrSeedOverlapsWorkspace = errors.New("the directory overlaps the workspace, so it would be copied into itself or deleted")
+// workspace, so that snapshotting it would copy it into itself.
+var ErrSeedOverlapsWorkspace = errors.New("the directory holds the workspace, so it would be copied into itself")
 
 const (
 	identityDir = "identity"

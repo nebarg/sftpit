@@ -980,7 +980,7 @@ func TestServeRejectsUnusableSeeds(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	stderr = testutil.SyncBuffer{}
 	code = run(commandContext(t), []string{"serve", "--sftp-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0", "--seed-dir", holdsWorkspace}, &stdout, &stderr)
-	if code != exitUsage || !strings.Contains(stderr.String(), "overlaps the workspace") {
+	if code != exitUsage || !strings.Contains(stderr.String(), "holds the workspace") {
 		t.Errorf("seed holding the workspace: exit %d, stderr %q", code, stderr.String())
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {

@@ -54,7 +54,7 @@ func (m *Manager) Files(name string, hash bool) ([]File, error) {
 		}
 		if e, ok := seeded[f.Path]; ok && !f.Dir {
 			file.Seed = "unchanged"
-			if e.Size != f.Size || (hash && e.SHA256 != file.SHA256) || (!hash && e.ModTime != f.ModTime.UTC().Format(time.RFC3339Nano)) {
+			if e.size != f.Size || (hash && e.sha256 != file.SHA256) || (!hash && e.modTime != f.ModTime.UTC().Format(time.RFC3339Nano)) {
 				file.Seed = "changed"
 			}
 		}
@@ -91,15 +91,13 @@ func (m *Manager) openFiles() (*os.Root, error) {
 
 // seeded returns the files of the seed snapshot by path, or nil if the runs
 // start without a seed.
-func (m *Manager) seeded() map[string]fixtureEntry {
+func (m *Manager) seeded() map[string]seedFile {
 	if m.fixtures == nil {
 		return nil
 	}
-	files := make(map[string]fixtureEntry)
-	for _, e := range m.fixtures.manifest.Entries {
-		if e.Type == "file" {
-			files["/"+e.Path] = e
-		}
+	files := make(map[string]seedFile, len(m.fixtures.files))
+	for _, f := range m.fixtures.files {
+		files["/"+f.path] = f
 	}
 	return files
 }

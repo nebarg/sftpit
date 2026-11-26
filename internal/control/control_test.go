@@ -66,31 +66,25 @@ func TestAFailedResetMakesTheRunsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, api := start(t, runs.Options{SeedDir: seed})
-	snapshot := filepath.Join(filepath.Dir(m.FilesDir()), "fixtures", "seed", "orders.csv")
-	info, err := os.Stat(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(snapshot, []byte("DATA"), 0o644); err != nil {
+	snapshot := filepath.Join(filepath.Dir(m.FilesDir()), "seed")
+	moved := snapshot + "-moved"
+	if err := os.Rename(snapshot, moved); err != nil {
 		t.Fatal(err)
 	}
 
-	if code, body := send(t, api, "POST", "/api/reset", ""); code != http.StatusInternalServerError || !strings.Contains(body, "orders.csv has changed") {
-		t.Errorf("reset with a changed copy of the seed = %d %s", code, body)
+	if code, body := send(t, api, "POST", "/api/reset", ""); code != http.StatusInternalServerError || !strings.Contains(body, "restore the seed snapshot") {
+		t.Errorf("reset without the copy of the seed = %d %s", code, body)
 	}
 	_, body := call(t, api, "GET", "/api/status", "")
-	if sftp := body["sftp"].(map[string]any); sftp["state"] != "unavailable" || !strings.Contains(sftp["error"].(string), "orders.csv has changed") {
+	if sftp := body["sftp"].(map[string]any); sftp["state"] != "unavailable" || !strings.Contains(sftp["error"].(string), "restore the seed snapshot") {
 		t.Errorf("status after a failed reset = %v", body)
 	}
 
-	if err := os.WriteFile(snapshot, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(snapshot, info.ModTime(), info.ModTime()); err != nil {
+	if err := os.Rename(moved, snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := send(t, api, "POST", "/api/reset", ""); code != http.StatusNoContent {
-		t.Errorf("reset once the copy is restored = %d %s", code, body)
+		t.Errorf("reset once the copy is back = %d %s", code, body)
 	}
 	if _, body := call(t, api, "GET", "/api/status", ""); body["sftp"].(map[string]any)["state"] != "up" {
 		t.Errorf("status after a reset that succeeded = %v", body)
