@@ -25,6 +25,12 @@ type File struct {
 	Seed    string    `json:"seed,omitempty"`
 }
 
+// DeletedFile is a file of the seed that a client deleted or moved.
+type DeletedFile struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
 func (a *api) files(w http.ResponseWriter, r *http.Request) {
 	name, err := queryPath(r, "/")
 	if err != nil {
@@ -36,20 +42,24 @@ func (a *api) files(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	files, err := a.runs.Files(name, hash)
+	files, deleted, err := a.runs.Files(name, hash)
 	if err != nil {
 		writeError(w, fileStatus(err), err)
 		return
 	}
 	body := struct {
-		Files []File `json:"files"`
-	}{Files: make([]File, 0, len(files))}
+		Files   []File        `json:"files"`
+		Deleted []DeletedFile `json:"deleted"`
+	}{Files: make([]File, 0, len(files)), Deleted: make([]DeletedFile, 0, len(deleted))}
 	for _, f := range files {
 		kind := "file"
 		if f.Dir {
 			kind = "dir"
 		}
 		body.Files = append(body.Files, File{Path: f.Path, Type: kind, Size: f.Size, Mode: fmt.Sprintf("%04o", f.Mode), ModTime: f.ModTime.UTC(), SHA256: f.SHA256, Seed: f.Seed})
+	}
+	for _, f := range deleted {
+		body.Deleted = append(body.Deleted, DeletedFile{Path: f.Path, Size: f.Size})
 	}
 	writeJSON(w, http.StatusOK, body)
 }

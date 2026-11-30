@@ -187,7 +187,7 @@ Every request that changes something must include the `Sftpit-Control` header, w
 | `POST /api/reset` | Removes every fault, scenarios' included, disconnects every client and restores the starting files, unless the files are kept, answering 204. |
 | `POST /api/release` | Releases the requests `hold` faults are holding and the connections `freeze` faults are freezing. |
 | `GET /api/activity` | What clients did, as lines. `?limit=N` gives the latest N, 500 by default. |
-| `GET /api/files` | The server's files, with sizes, modes and times. `?path=/folder` lists one folder and what is in it; `?hash=true` adds SHA-256 hashes. |
+| `GET /api/files` | The server's files, with sizes, modes and times, in `files`, and the starting files that clients deleted or moved, with their sizes, in `deleted`. `?path=/folder` lists one folder and what is in it; `?hash=true` adds SHA-256 hashes. |
 | `GET /api/files/content?path=…` | Downloads one file. |
 | `GET /api/status` | Whether the SFTP server is up, down or restarting, and when it started or was last reset. |
 | `GET /api/server` | How to connect: the SFTP address, users and host-key fingerprints, and the folder of the files and whether it is kept. |

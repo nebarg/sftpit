@@ -29,6 +29,22 @@ export function treeRows(files) {
   return rows;
 }
 
+// withDeleted returns the files of a listing with the seed's deleted files
+// added, each with seed "deleted", and so are the directories that held
+// them if those are gone too, so each still appears under its directory.
+export function withDeleted(files, deleted) {
+  const all = [...files];
+  const listed = new Set(files.map((f) => f.path));
+  for (const { path, size } of deleted) {
+    all.push({ path, type: "file", size, seed: "deleted" });
+    for (let dir = parentOf(path); dir !== "/" && !listed.has(dir); dir = parentOf(dir)) {
+      listed.add(dir);
+      all.push({ path: dir, type: "dir", seed: "deleted" });
+    }
+  }
+  return all;
+}
+
 function byKindThenName(a, b) {
   if ((a.type === "dir") !== (b.type === "dir")) {
     return a.type === "dir" ? -1 : 1;

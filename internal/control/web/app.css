@@ -1037,6 +1037,16 @@ fieldset.card legend + * {
   color: var(--fault);
 }
 
+.tag.deleted {
+  background: var(--error-badge);
+  color: var(--error);
+}
+
+tr.deleted code {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
 /* --- Use from a test --- */
 
 .steps-grid {

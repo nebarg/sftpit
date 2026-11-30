@@ -11,7 +11,7 @@ import { describeFault, faultBody, presetSetting, summarise } from "./faults.js"
 import { formatBytes, formatClock } from "./format.js";
 import { keepNumbers } from "./number.js";
 import { cleanScenarioName, describeScenario, scenarioBody } from "./scenarios.js";
-import { treeRows } from "./tree.js";
+import { treeRows, withDeleted } from "./tree.js";
 
 // pollInterval is how often the page asks what has changed.
 const pollInterval = 1000;
@@ -661,8 +661,8 @@ async function addCustom(event) {
 
 async function loadFiles() {
   try {
-    const { files } = await get("/api/files");
-    show($("file-rows"), treeRows(files.filter((f) => f.path !== "/")).map(fileRow));
+    const { files, deleted } = await get("/api/files");
+    show($("file-rows"), treeRows(withDeleted(files, deleted).filter((f) => f.path !== "/")).map(fileRow));
   } catch (err) {
     showError(err);
   }
@@ -670,22 +670,29 @@ async function loadFiles() {
 
 function fileRow({ file, depth, name }) {
   const dir = file.type === "dir";
-  let tag = null;
-  if (file.seed === "changed") {
-    tag = el("span", { class: "tag changed" }, "changed");
-  } else if (!dir && file.seed === undefined && !state.server.keeps_files) {
-    tag = el("span", { class: "tag new" }, "new");
-  }
+  const deleted = file.seed === "deleted";
   const changed = new Date(file.mtime);
   const today = changed.toDateString() === new Date().toDateString();
   return el(
     "tr",
-    {},
-    el("td", { class: depth > 0 ? `indent-${Math.min(depth, 3)}` : "" }, el("code", {}, dir ? `${name}/` : name), tag),
+    deleted ? { class: "deleted" } : {},
+    el("td", { class: depth > 0 ? `indent-${Math.min(depth, 3)}` : "" }, el("code", {}, dir ? `${name}/` : name), fileTag(file)),
     el("td", {}, dir ? "" : formatBytes(file.size)),
-    el("td", {}, today ? formatClock(file.mtime) : changed.toLocaleDateString()),
-    el("td", {}, dir ? "" : el("a", { href: `/api/files/content?path=${encodeURIComponent(file.path)}`, download: name }, "Download")),
+    el("td", {}, deleted ? "" : today ? formatClock(file.mtime) : changed.toLocaleDateString()),
+    el("td", {}, dir || deleted ? "" : el("a", { href: `/api/files/content?path=${encodeURIComponent(file.path)}`, download: name }, "Download")),
   );
+}
+
+// fileTag marks a file that differs from the seed's: deleted, changed, or
+// new where the seed is restored at every reset.
+function fileTag(file) {
+  if (file.seed === "deleted" || file.seed === "changed") {
+    return el("span", { class: `tag ${file.seed}` }, file.seed);
+  }
+  if (file.type !== "dir" && file.seed === undefined && !state.server.keeps_files) {
+    return el("span", { class: "tag new" }, "new");
+  }
+  return null;
 }
 
 async function startAgain() {

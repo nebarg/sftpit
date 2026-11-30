@@ -22,12 +22,21 @@ func TestFilesListARunsFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "Incoming", "Orders.csv"), []byte("id,total\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	_, api := start(t, runs.Options{SeedDir: seed})
+	if err := os.WriteFile(filepath.Join(seed, "Old.csv"), []byte("id\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	m, api := start(t, runs.Options{SeedDir: seed})
+	if err := os.Remove(filepath.Join(m.FilesDir(), "Old.csv")); err != nil {
+		t.Fatal(err)
+	}
 	path := "/api/files"
 
 	code, body := call(t, api, "GET", path, "")
 	if code != http.StatusOK || body["files"] == nil {
 		t.Fatalf("GET %s = %d %v, want the run's files", path, code, body)
+	}
+	if want := []any{map[string]any{"path": "/Old.csv", "size": 3.0}}; !equalJSON(body["deleted"], want) {
+		t.Errorf("deleted = %v, want %v", body["deleted"], want)
 	}
 	files := body["files"].([]any)
 	var paths []string
@@ -43,6 +52,10 @@ func TestFilesListARunsFiles(t *testing.T) {
 	}
 	if dir := files[1].(map[string]any); dir["type"] != "dir" || dir["mode"] != "0750" {
 		t.Errorf("directory = %v", dir)
+	}
+
+	if code, body := call(t, api, "GET", path+"?path=/Incoming", ""); code != http.StatusOK || !equalJSON(body["deleted"], []any{}) {
+		t.Errorf("GET ?path=/Incoming = %d %v, want no deleted files beneath it", code, body)
 	}
 
 	code, body = call(t, api, "GET", path+"?path=/Incoming/Orders.csv&hash=true", "")

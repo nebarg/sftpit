@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nebarg/sftpit/internal/backend"
@@ -29,27 +30,36 @@ type File struct {
 	Seed string
 }
 
+// DeletedFile is a file of the seed that is no longer at its path.
+type DeletedFile struct {
+	Path string
+	Size int64
+}
+
 // Files describes the file or directory name, a clean absolute path, of
 // the current run, and everything beneath a directory, sorted by path, with
-// each file's SHA-256 if hash is set. A name the run does not hold fails
-// with an error wrapping fs.ErrNotExist.
-func (m *Manager) Files(name string, hash bool) ([]File, error) {
+// each file's SHA-256 if hash is set. It also returns the seed's files
+// beneath name that are gone, sorted by path. A name the run does not hold
+// fails with an error wrapping fs.ErrNotExist.
+func (m *Manager) Files(name string, hash bool) ([]File, []DeletedFile, error) {
 	root, err := m.openFiles()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer root.Close()
 	listed, err := backend.List(root, name)
 	if err != nil {
-		return nil, fmt.Errorf("runs: %w", err)
+		return nil, nil, fmt.Errorf("runs: %w", err)
 	}
 	var files []File
+	present := make(map[string]bool, len(listed))
 	seeded := m.seeded()
 	for _, f := range listed {
+		present[f.Path] = true
 		file := File{File: f}
 		if hash && !f.Dir {
 			if file.SHA256, err = hashOf(root, f.Path); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if e, ok := seeded[f.Path]; ok && !f.Dir {
@@ -60,7 +70,23 @@ func (m *Manager) Files(name string, hash bool) ([]File, error) {
 		}
 		files = append(files, file)
 	}
-	return files, nil
+	return files, m.deleted(name, present), nil
+}
+
+// deleted returns the seed's files beneath the directory name that are not
+// in present, or none if name is a file.
+func (m *Manager) deleted(name string, present map[string]bool) []DeletedFile {
+	if m.fixtures == nil {
+		return nil
+	}
+	var gone []DeletedFile
+	for _, f := range m.fixtures.files {
+		p := "/" + f.path
+		if !present[p] && (name == "/" || strings.HasPrefix(p, name+"/")) {
+			gone = append(gone, DeletedFile{Path: p, Size: f.size})
+		}
+	}
+	return gone
 }
 
 // OpenFile opens the regular file name, a clean absolute path, of the

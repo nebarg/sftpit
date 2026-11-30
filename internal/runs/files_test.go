@@ -36,7 +36,7 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 		f.Close()
 	}
 
-	files, err := m.Files("/", false)
+	files, _, err := m.Files("/", false)
 	if err != nil {
 		t.Fatalf("Files: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 		t.Errorf("seed = %v, want %v", got, want)
 	}
 
-	files, err = m.Files("/", true)
+	files, _, err = m.Files("/", true)
 	if err != nil {
 		t.Fatalf("Files with hashes: %v", err)
 	}
@@ -92,7 +92,55 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 	if _, err := m.OpenFile("/missing"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("OpenFile of a missing file = %v, want fs.ErrNotExist", err)
 	}
-	if _, err := m.Files("/missing", false); !errors.Is(err, fs.ErrNotExist) {
+	if _, _, err := m.Files("/missing", false); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Files of a missing path = %v, want fs.ErrNotExist", err)
+	}
+}
+
+func TestFilesListTheSeedsFilesThatAreGone(t *testing.T) {
+	seed := t.TempDir()
+	for _, name := range []string{"in", "in-x", "out"} {
+		if err := os.Mkdir(filepath.Join(seed, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"in/a.csv", "in/b.csv", "in-x/c.csv", "out/d.csv", "top.txt"} {
+		if err := os.WriteFile(filepath.Join(seed, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, addr := startManager(t, Options{SeedDir: seed})
+	c, _ := dialSFTP(t, addr)
+	for _, name := range []string{"/in/a.csv", "/in-x/c.csv", "/out/d.csv"} {
+		if err := c.Remove(name); err != nil {
+			t.Fatalf("Remove %s: %v", name, err)
+		}
+	}
+	if err := c.RemoveDirectory("/out"); err != nil {
+		t.Fatalf("RemoveDirectory: %v", err)
+	}
+	if err := c.Rename("/top.txt", "/moved.txt"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	for name, want := range map[string][]DeletedFile{
+		"/":         {{"/in/a.csv", 8}, {"/in-x/c.csv", 10}, {"/out/d.csv", 9}, {"/top.txt", 7}},
+		"/in":       {{"/in/a.csv", 8}},
+		"/in/b.csv": nil,
+	} {
+		_, deleted, err := m.Files(name, false)
+		if err != nil {
+			t.Fatalf("Files %s: %v", name, err)
+		}
+		if !slices.Equal(deleted, want) {
+			t.Errorf("Files %s: deleted %v, want %v", name, deleted, want)
+		}
+	}
+}
+
+func TestFilesListNothingAsGoneWithoutASeed(t *testing.T) {
+	m := newManager(t, Options{})
+	if _, deleted, err := m.Files("/", false); err != nil || deleted != nil {
+		t.Errorf("Files = %v, %v; want no deleted files", deleted, err)
 	}
 }
