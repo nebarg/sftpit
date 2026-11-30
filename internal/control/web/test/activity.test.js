@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeLine, describeRequest, isProblem, isRoutine, plainReason } from "../activity.js";
+import { describeLine, describeRequest, isForUser, isProblem, isRoutine, plainReason } from "../activity.js";
 
 const line = (fields) => ({ kind: "upload", outcome: "ok", requests: [], ...fields });
 
 test("a line that worked reads as done", () => {
   const d = describeLine(line({ path: "/in/a.csv", bytes: 103657, duration_ms: 210 }));
-  assert.deepEqual(d, { verb: "Uploaded", what: "/in/a.csv", detail: "101.2 KiB in 210 ms", tone: "ok", badge: "OK", notes: [] });
+  assert.deepEqual(d, { verb: "Uploaded", what: "/in/a.csv", detail: "101.2 KiB in 210 ms", user: "", tone: "ok", badge: "OK", notes: [] });
 });
 
 test("a line a fault caused names the fault", () => {
@@ -58,6 +58,21 @@ test("connections say who, from where and with which client", () => {
   );
   assert.equal(describeLine(line({ kind: "disconnected", user: "test", duration_ms: 41000 })).detail, "test, after 41.0 s");
   assert.equal(describeLine(line({ kind: "connection_failed", outcome: "fault", remote: "[::1]:5", fault: { name: "Logins fail" } })).verb, "Connection ended before login");
+});
+
+test("with more than one user, a line says whose it is unless its detail does", () => {
+  assert.equal(describeLine(line({ kind: "delete", user: "bob" }), true).user, "by bob");
+  assert.equal(describeLine(line({ kind: "delete", user: "bob" })).user, "");
+  assert.equal(describeLine(line({ kind: "connected", user: "bob" }), true).user, "");
+  assert.equal(describeLine(line({ kind: "disconnected", user: "bob" }), true).user, "");
+  assert.equal(describeLine(line({ kind: "connection_failed" }), true).user, "");
+});
+
+test("narrowed to a user, the feed keeps that user's lines and no one's", () => {
+  assert.equal(isForUser(line({ user: "alice" }), "alice"), true);
+  assert.equal(isForUser(line({ user: "bob" }), "alice"), false);
+  assert.equal(isForUser(line({ kind: "outage" }), "alice"), true);
+  assert.equal(isForUser(line({ user: "bob" }), ""), true);
 });
 
 test("requests read in plain words, with what a custom fault would act on", () => {

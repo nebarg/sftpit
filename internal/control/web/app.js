@@ -3,7 +3,7 @@
 // did, the server's files, and how to do the same from a test. After a
 // reset it starts its activity afresh.
 
-import { describeLine, describeRequest, isProblem, isRoutine } from "./activity.js";
+import { describeLine, describeRequest, isForUser, isProblem, isRoutine } from "./activity.js";
 import { APIError, get, send } from "./api.js";
 import { connectCommands } from "./connection.js";
 import { el, show } from "./dom.js";
@@ -30,6 +30,7 @@ const state = {
   lastEvent: null,
   lines: [],
   filter: "all",
+  user: "",
   routine: false,
   newestFirst: storedOrder(),
   clearedAfter: 0,
@@ -364,7 +365,7 @@ async function loadActivity() {
 }
 
 function showActivity() {
-  const shown = state.lines.filter((l) => l.id > state.clearedAfter && (state.filter !== "problems" || isProblem(l)));
+  const shown = state.lines.filter((l) => l.id > state.clearedAfter && (state.filter !== "problems" || isProblem(l)) && isForUser(l, state.user));
   const routine = shown.filter(isRoutine).length;
   const lines = state.routine ? shown : shown.filter((l) => !isRoutine(l));
   if (state.newestFirst) {
@@ -399,14 +400,14 @@ function toggleOrder() {
 }
 
 function lineItem(line) {
-  const d = describeLine(line);
+  const d = describeLine(line, state.server.users.length > 1);
   const tone = d.tone === "fault" || d.tone === "error" ? d.tone : "";
   const content = [
     el("span", { class: "time" }, formatClock(line.time)),
     el(
       "span",
       { class: "body" },
-      el("span", { class: "headline" }, el("span", { class: "verb" }, d.verb), d.what && el("span", { class: "what" }, d.what), d.detail && el("span", { class: "detail" }, d.detail)),
+      el("span", { class: "headline" }, el("span", { class: "verb" }, d.verb), d.what && el("span", { class: "what" }, d.what), d.detail && el("span", { class: "detail" }, d.detail), d.user && el("span", { class: "detail" }, d.user)),
       d.notes.map((n) => el("span", { class: "line-note" }, n)),
     ),
     el("span", { class: `badge ${d.tone}` }, d.badge),
@@ -478,6 +479,7 @@ function makeThisFail(r, d, line) {
   form.file.value = file ? r.path : "";
   form.often.value = "every";
   form.after.value = "";
+  form.user.value = line.user ?? "";
   location.hash = "#custom";
 }
 
@@ -733,6 +735,10 @@ async function start() {
   $("custom-form").addEventListener("input", updateSummary);
   $("filter-all").addEventListener("click", () => setFilter("all"));
   $("filter-problems").addEventListener("click", () => setFilter("problems"));
+  $("filter-user").addEventListener("change", (e) => {
+    state.user = e.target.value;
+    showActivity();
+  });
   $("sort").addEventListener("click", toggleOrder);
   $("filter-routine").addEventListener("click", () => {
     state.routine = !state.routine;

@@ -43,11 +43,12 @@ const verbs = {
 };
 
 // describeLine returns how a line shows: its verb, what it acted on, a
-// short detail, its tone, which is "ok", "fault" for what a fault did on
+// short detail, whose it is if showUser is set and the detail does not
+// already say, its tone, which is "ok", "fault" for what a fault did on
 // purpose, "error" for a failure sftpit did not cause, or "quiet" for an
 // expected answer such as a missing file being checked for, the badge
 // that says so, and notes that explain it.
-export function describeLine(line) {
+export function describeLine(line, showUser = false) {
   const [worked, failed, going] = verbs[line.kind] ?? verbs.other;
   let verb = line.outcome === "ok" ? worked : failed;
   if (line.in_progress && going) {
@@ -63,11 +64,15 @@ export function describeLine(line) {
     verb,
     what: line.target ? `${line.path} → ${line.target}` : (line.path ?? ""),
     detail: lineDetail(line),
+    user: showUser && line.user && !namesUser.has(line.kind) ? `by ${line.user}` : "",
     tone: line.in_progress ? "ok" : tone,
     badge: line.in_progress ? "In progress" : badge,
     notes: lineNotes(line),
   };
 }
+
+// namesUser are the kinds of line whose detail already names the user.
+const namesUser = new Set(["connected", "disconnected"]);
 
 function lineDetail(line) {
   const parts = [];
@@ -120,6 +125,13 @@ function lineNotes(line) {
 export function isProblem(line) {
   const tone = describeLine(line).tone;
   return tone === "fault" || tone === "error";
+}
+
+// isForUser reports whether a line shows when the feed is narrowed to
+// user: it is that user's, or no one's, such as the server going down. ""
+// is every user.
+export function isForUser(line, user) {
+  return !user || !line.user || line.user === user;
 }
 
 // isRoutine reports whether a line is one that clients send as a matter of
