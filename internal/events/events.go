@@ -56,6 +56,10 @@ const (
 
 	// RulesChanged is a change of the run's rules, with their revision.
 	RulesChanged Kind = "rules_changed"
+
+	// UpstreamFailed is a session that the server sftpit passes through to
+	// refused or ended, with why in Error.
+	UpstreamFailed Kind = "upstream_failed"
 )
 
 // FaultType names a kind of fault, as an event's Fault gives it.
@@ -173,6 +177,10 @@ type Event struct {
 
 	// ReadOnly is the read-only path that refused a request.
 	ReadOnly string `json:"read_only,omitempty"`
+
+	// Error says why the server sftpit passes through to refused or ended
+	// a session.
+	Error string `json:"error,omitempty"`
 
 	// Reason says why a fault's wait ended or a fault was suppressed.
 	Reason Reason `json:"reason,omitempty"`

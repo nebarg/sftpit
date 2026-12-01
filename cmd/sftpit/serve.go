@@ -25,6 +25,7 @@ import (
 	"github.com/nebarg/sftpit/internal/control"
 	"github.com/nebarg/sftpit/internal/runs"
 	"github.com/nebarg/sftpit/internal/sshfront"
+	"github.com/nebarg/sftpit/internal/upstream"
 )
 
 const serveUsage = `Usage: sftpit serve [flags] [user...]
@@ -60,6 +61,17 @@ Flags:
   --files-dir DIR      serve the files in DIR, which must exist, and keep
                        what clients write there; cannot be used with
                        --seed-dir
+  --upstream ADDR      pass every session through to the SFTP server at
+                       ADDR, host or host:port, such as a staging server,
+                       instead of serving files; faults still apply
+  --upstream-user NAME log in to the upstream server as NAME, with the
+                       password in SFTPIT_UPSTREAM_PASSWORD
+  --upstream-key FILE  log in with the private key in FILE instead, which
+                       must not need a passphrase
+  --upstream-host-key SHA256:...
+                       the fingerprint of the upstream server's host key;
+                       without it, sftpit refuses to start and prints the
+                       keys the server offers
   --env-file FILE      also read secrets from FILE; may be repeated, and
                        later files override earlier ones
   --ready-file FILE    once listening, write the addresses, files folder and
@@ -129,6 +141,10 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.SeedDir, "seed-dir", "", "")
 	flags.StringVar(&opts.FilesDir, "files-dir", "", "")
 	flags.StringVar(&opts.Scenario, "scenario", "", "")
+	flags.StringVar(&opts.Upstream, "upstream", "", "")
+	flags.StringVar(&opts.UpstreamUser, "upstream-user", "", "")
+	flags.StringVar(&opts.UpstreamKey, "upstream-key", "", "")
+	flags.StringVar(&opts.UpstreamHostKey, "upstream-host-key", "", "")
 	var readyPath string
 	flags.StringVar(&readyPath, "ready-file", "", "")
 	var logLevel slog.Level
@@ -183,6 +199,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if err := runServer(ctx, cfg, readyPath, logLevel, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "sftpit serve: %v\n", err)
+		if hostKeyErr, ok := errors.AsType[*upstream.HostKeyError](err); ok {
+			if cfg.Upstream.HostKey == "" && cfg.Upstream.KnownHosts == "" {
+				fmt.Fprintf(stderr, "To trust %s, confirm one of its keys with whoever runs it, then give it with\n--upstream-host-key, or as host_key under upstream in the config file:\n  --upstream-host-key %s\n",
+					hostKeyErr.Address, ssh.FingerprintSHA256(hostKeyErr.Offered[0]))
+			}
+			return exitUsage
+		}
 		if errors.Is(err, backend.ErrUnsupportedFile) || errors.Is(err, backend.ErrLimit) ||
 			errors.Is(err, runs.ErrSeedOverlapsWorkspace) {
 			return exitUsage
@@ -225,6 +248,19 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	if err != nil {
 		return err
 	}
+	var passThrough *runs.Upstream
+	var upstreamKey ssh.PublicKey
+	if cfg.Upstream != nil {
+		up, err := connectUpstream(ctx, cfg.Upstream, hostKeys)
+		if err != nil {
+			if ctx.Err() != nil {
+				// Stopped while connecting, which is not a failure.
+				return nil
+			}
+			return err
+		}
+		passThrough, upstreamKey = &runs.Upstream{Address: cfg.Upstream.Address, Open: up.Open}, up.HostKey()
+	}
 	manager, err := runs.Start(workspace, runs.Options{
 		Server:     sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, LegacyAlgorithms: cfg.LegacyAlgorithms, Logger: logger},
 		SeedDir:    cfg.SeedDir,
@@ -236,6 +272,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 		Policy:     cfg.Policy,
 		Scenarios:  cfg.Scenarios,
 		Scenario:   cfg.Scenario,
+		Upstream:   passThrough,
 		Logger:     logger,
 	})
 	if err != nil {
@@ -260,11 +297,11 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	// connects is served, or refused if the run starts with an outage.
 	<-sftp.taken
 	if readyPath != "" {
-		ready := newReadyFile(sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), hostKeys)
+		ready := newReadyFile(sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), upstreamAddress(cfg), hostKeys)
 		err = writeReadyFile(readyPath, ready)
 	}
 	if err == nil {
-		printBanner(stdout, sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), hostKeys, hostKeyDir, cfg)
+		printBanner(stdout, sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), upstreamKey, hostKeys, hostKeyDir, cfg)
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(stdout, "Stopping.")
@@ -294,6 +331,33 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 		}
 	}
 	return err
+}
+
+// connectUpstream connects to the server that sessions pass through to,
+// as cfg says, checking that it is not this sftpit, which serves hostKeys.
+func connectUpstream(ctx context.Context, cfg *config.Upstream, hostKeys []ssh.Signer) (*upstream.Upstream, error) {
+	own := make([]ssh.PublicKey, len(hostKeys))
+	for i, key := range hostKeys {
+		own[i] = key.PublicKey()
+	}
+	return upstream.Connect(ctx, upstream.Config{
+		Address:     cfg.Address,
+		User:        cfg.User,
+		Password:    cfg.Password,
+		Key:         cfg.Key,
+		HostKey:     cfg.HostKey,
+		KnownHosts:  cfg.KnownHosts,
+		OwnHostKeys: own,
+	})
+}
+
+// upstreamAddress returns the address of the server that sessions pass
+// through to, or "" if they do not.
+func upstreamAddress(cfg *config.Config) string {
+	if cfg.Upstream == nil {
+		return ""
+	}
+	return cfg.Upstream.Address
 }
 
 // openHostKeys returns the host keys to serve and the directory they come
@@ -363,7 +427,10 @@ func listen(profile config.Profile, setting, addr string) (net.Listener, error) 
 	return ln, nil
 }
 
-func printBanner(w io.Writer, addr, apiAddr, files string, hostKeys []ssh.Signer, hostKeyDir string, cfg *config.Config) {
+// printBanner says how to connect to sftpit, serving SFTP on addr and the
+// control API on apiAddr, and what it serves: files, or the upstream server
+// of cfg, whose host key is upstreamKey.
+func printBanner(w io.Writer, addr, apiAddr, files string, upstreamKey ssh.PublicKey, hostKeys []ssh.Signer, hostKeyDir string, cfg *config.Config) {
 	fmt.Fprintf(w, "sftpit is serving SFTP on %s\n", addr)
 	fmt.Fprintf(w, "  dashboard: http://%s/\n", apiAddr)
 	fmt.Fprintf(w, "  API: http://%s/api/\n", apiAddr)
@@ -373,9 +440,12 @@ func printBanner(w io.Writer, addr, apiAddr, files string, hostKeys []ssh.Signer
 	if len(cfg.ControlHosts) > 0 {
 		fmt.Fprintf(w, "  control hosts: %s\n", strings.Join(cfg.ControlHosts, ", "))
 	}
-	if cfg.FilesDir != "" {
+	switch {
+	case cfg.Upstream != nil:
+		fmt.Fprintf(w, "  passing through to %s as %s (host key %s %s)\n", cfg.Upstream.Address, cfg.Upstream.User, upstreamKey.Type(), ssh.FingerprintSHA256(upstreamKey))
+	case cfg.FilesDir != "":
 		fmt.Fprintf(w, "  files: %s (kept; resets leave them as they are)\n", files)
-	} else {
+	default:
 		fmt.Fprintf(w, "  files: %s (temporary; a reset restores the starting files)\n", files)
 	}
 	if cfg.Scenario != "" {

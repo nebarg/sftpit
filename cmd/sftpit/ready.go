@@ -20,14 +20,19 @@ import (
 // stays the same while serve runs, and no secrets; the server's status
 // comes from the control API.
 type readyFile struct {
-	SFTPAddress string            `json:"sftp_address"`
-	HTTPAddress string            `json:"http_address"`
-	Files       string            `json:"files"`
-	HostKeys    []control.HostKey `json:"host_keys"`
+	SFTPAddress string `json:"sftp_address"`
+	HTTPAddress string `json:"http_address"`
+
+	// Files is the folder of the files, or Upstream the address of the
+	// server that sessions pass through to.
+	Files    string `json:"files,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+
+	HostKeys []control.HostKey `json:"host_keys"`
 }
 
-func newReadyFile(sftpAddr, httpAddr, files string, hostKeys []ssh.Signer) readyFile {
-	return readyFile{SFTPAddress: sftpAddr, HTTPAddress: httpAddr, Files: files, HostKeys: hostKeysOf(hostKeys)}
+func newReadyFile(sftpAddr, httpAddr, files, upstream string, hostKeys []ssh.Signer) readyFile {
+	return readyFile{SFTPAddress: sftpAddr, HTTPAddress: httpAddr, Files: files, Upstream: upstream, HostKeys: hostKeysOf(hostKeys)}
 }
 
 // readReadyFile reads the ready file name. It fails with a "not a ready
@@ -50,7 +55,7 @@ func readReadyFile(name string) (readyFile, error) {
 
 // complete reports whether rf has every field that serve writes.
 func (rf readyFile) complete() bool {
-	return rf.SFTPAddress != "" && rf.HTTPAddress != "" && rf.Files != "" && len(rf.HostKeys) > 0
+	return rf.SFTPAddress != "" && rf.HTTPAddress != "" && (rf.Files != "") != (rf.Upstream != "") && len(rf.HostKeys) > 0
 }
 
 // prepareReadyFile checks that serve can write a ready file at name, and

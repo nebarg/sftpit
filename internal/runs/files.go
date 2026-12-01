@@ -40,7 +40,8 @@ type DeletedFile struct {
 // the current run, and everything beneath a directory, sorted by path, with
 // each file's SHA-256 if hash is set. It also returns the seed's files
 // beneath name that are gone, sorted by path. A name the run does not hold
-// fails with an error wrapping fs.ErrNotExist.
+// fails with an error wrapping fs.ErrNotExist, and any name with ErrNoFiles
+// if sessions pass through to Options.Upstream.
 func (m *Manager) Files(name string, hash bool) ([]File, []DeletedFile, error) {
 	root, err := m.openFiles()
 	if err != nil {
@@ -91,7 +92,8 @@ func (m *Manager) deleted(name string, present map[string]bool) []DeletedFile {
 
 // OpenFile opens the regular file name, a clean absolute path, of the
 // current run for reading. A name that the run holds but that is not a
-// regular file fails with ErrNotFile.
+// regular file fails with ErrNotFile, and any name with ErrNoFiles if
+// sessions pass through to Options.Upstream.
 func (m *Manager) OpenFile(name string) (*os.File, error) {
 	root, err := m.openFiles()
 	if err != nil {
@@ -106,8 +108,12 @@ func (m *Manager) OpenFile(name string) (*os.File, error) {
 }
 
 // openFiles opens the directory of the current run's files. It opens its
-// own root, rather than sharing the run's, which a reset closes.
+// own root, rather than sharing the run's, which a reset closes. It fails
+// with ErrNoFiles if sessions pass through to Options.Upstream.
 func (m *Manager) openFiles() (*os.Root, error) {
+	if m.files == "" {
+		return nil, ErrNoFiles
+	}
 	root, err := os.OpenRoot(m.files)
 	if err != nil {
 		return nil, fmt.Errorf("runs: open run files: %w", err)

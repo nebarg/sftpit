@@ -58,7 +58,7 @@ func newHostKeyCheck(cfg Config) (hostKeyCheck, error) {
 	case cfg.HostKey != "" && cfg.KnownHosts != "":
 		return check, errors.New("upstream: give a host key or a known_hosts file to check the server against, not both")
 	case cfg.HostKey != "":
-		if !isFingerprint(cfg.HostKey) {
+		if !IsFingerprint(cfg.HostKey) {
 			return check, fmt.Errorf("upstream: host key %q is not a SHA256 fingerprint, which is SHA256: followed by 43 characters", cfg.HostKey)
 		}
 		check.trusts = func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -102,7 +102,9 @@ func (c hostKeyCheck) verify(host string, remote net.Addr, key ssh.PublicKey) er
 	return c.trusts(host, remote, key)
 }
 
-func isFingerprint(s string) bool {
+// IsFingerprint reports whether s is a SHA256 fingerprint of a key, as
+// ssh.FingerprintSHA256 writes one.
+func IsFingerprint(s string) bool {
 	hash, ok := strings.CutPrefix(s, "SHA256:")
 	if !ok {
 		return false

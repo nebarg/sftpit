@@ -134,6 +134,10 @@ type Config struct {
 	// none.
 	Scenario string
 
+	// Upstream, if not nil, is the server that every session passes
+	// through to, in place of files of sftpit's own.
+	Upstream *Upstream
+
 	// Warnings describe problems that do not prevent sftpit from starting.
 	Warnings []string
 }
@@ -180,6 +184,16 @@ type Options struct {
 	// none.
 	Scenario string
 
+	// Upstream, UpstreamUser, UpstreamKey and UpstreamHostKey override the
+	// configured upstream's address, user, key file and host key
+	// fingerprint when non-empty. A key replaces a configured password, and
+	// a host key a configured known_hosts file. Upstream passes sessions
+	// through to that server even if none is configured.
+	Upstream        string
+	UpstreamUser    string
+	UpstreamKey     string
+	UpstreamHostKey string
+
 	// EnvFiles are read after the configuration's env files, so their
 	// values override those.
 	EnvFiles []string
@@ -222,13 +236,14 @@ type Options struct {
 }
 
 type fileConfig struct {
-	SchemaVersion int           `yaml:"schema_version"`
-	EnvFile       stringList    `yaml:"env_file,flow,omitempty"`
-	ScenariosDir  string        `yaml:"scenarios_dir,omitempty"`
-	Server        serverConfig  `yaml:"server"`
-	Storage       storageConfig `yaml:"storage"`
-	Users         []userConfig  `yaml:"users,omitempty"`
-	Policy        policyConfig  `yaml:"policy,omitempty"`
+	SchemaVersion int             `yaml:"schema_version"`
+	EnvFile       stringList      `yaml:"env_file,flow,omitempty"`
+	ScenariosDir  string          `yaml:"scenarios_dir,omitempty"`
+	Server        serverConfig    `yaml:"server"`
+	Storage       storageConfig   `yaml:"storage,omitempty"`
+	Upstream      *upstreamConfig `yaml:"upstream,omitempty"`
+	Users         []userConfig    `yaml:"users,omitempty"`
+	Policy        policyConfig    `yaml:"policy,omitempty"`
 
 	Scenarios map[string]Scenario `yaml:"scenarios,omitempty"`
 }
@@ -313,6 +328,9 @@ func Load(opts Options) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if up := r.cfg.Upstream; up != nil && slices.Contains(r.secrets.missing, up.PasswordEnv) {
+		return nil, fmt.Errorf("upstream: %s is not set in %s; set it to the password for %s on %s, or log in with a key", up.PasswordEnv, r.secrets.searched, up.User, up.Address)
+	}
 	if err := r.secrets.check(); err != nil {
 		return nil, err
 	}
@@ -378,6 +396,14 @@ func read(opts Options) (*reading, error) {
 	if cfg.Limits, err = f.Storage.limits(); err != nil {
 		return nil, err
 	}
+	if cfg.Upstream, err = readUpstream(opts, f.Upstream, dir); err != nil {
+		return nil, err
+	}
+	if cfg.Upstream != nil {
+		if err := checkWithUpstream(cfg, f); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := validateUsers(f.Users); err != nil {
 		return nil, err
@@ -386,9 +412,12 @@ func read(opts Options) (*reading, error) {
 	if err != nil {
 		return nil, err
 	}
-	secrets, err := lookupSecrets(referencedSecrets(f.Users), envFiles, lookupEnv)
+	secrets, err := lookupSecrets(referencedSecrets(f.Users, cfg.Upstream), envFiles, lookupEnv)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Upstream != nil && cfg.Upstream.PasswordEnv != "" {
+		cfg.Upstream.Password = secrets.values[cfg.Upstream.PasswordEnv]
 	}
 	warnings = append(warnings, secrets.warnings...)
 	cfg.Warnings = warnings
@@ -435,6 +464,9 @@ func serveMountedHomes(cfg *Config, opts Options, listed []listedUser) (string, 
 	mounted, err := mountedWithin(opts.MountTable, opts.MountedHomeDir)
 	if err != nil || !mounted {
 		return "/home", err
+	}
+	if cfg.Upstream != nil {
+		return "", fmt.Errorf("folders mounted in %s %s", opts.MountedHomeDir, withUpstream)
 	}
 	if cfg.SeedDir != "" {
 		return "", fmt.Errorf("seed_dir can't be used with folders mounted in %s, which is served as it is", opts.MountedHomeDir)
@@ -765,8 +797,13 @@ func validateUsers(users []userConfig) error {
 	return nil
 }
 
-func referencedSecrets(users []userConfig) map[string]bool {
+// referencedSecrets returns the names of the variables that hold the
+// passwords of users and of up, the upstream, if not nil.
+func referencedSecrets(users []userConfig, up *Upstream) map[string]bool {
 	names := make(map[string]bool)
+	if up != nil && up.PasswordEnv != "" {
+		names[up.PasswordEnv] = true
+	}
 	for _, u := range users {
 		if u.PasswordEnv != "" {
 			names[u.PasswordEnv] = true

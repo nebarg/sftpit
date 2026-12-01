@@ -244,6 +244,12 @@ func withListed(cfg *Config, listed []listedUser, keysDir, homes string) error {
 			return fmt.Errorf("user %s: give a password, or mount a public key file in %s", l.name, mountedKeysDir(keysDir, l.name))
 		}
 		root := path.Join(homes, l.name)
+		if cfg.Upstream != nil {
+			if len(l.folders) > 0 {
+				return fmt.Errorf("user %s: folders %s", l.name, withUpstream)
+			}
+			root = ""
+		}
 		cfg.Users = append(cfg.Users, sshfront.User{Name: l.name, Password: l.password, AuthorizedKeys: keys, Home: "/", Root: root})
 		for _, folder := range l.folders {
 			f := Folder{Path: path.Join(root, folder)}

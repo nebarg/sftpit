@@ -66,6 +66,11 @@ type Options struct {
 	// none.
 	Scenario string
 
+	// Upstream, if set, is the server that every session passes through
+	// to, so the runs have no files of their own. It cannot be set along
+	// with SeedDir, FilesDir, Folders or Owners, and Limits do not apply.
+	Upstream *Upstream
+
 	// Logger receives what the runs log. Nil means slog.Default().
 	Logger *slog.Logger
 }
@@ -112,6 +117,8 @@ type Manager struct {
 // activeRun is a run that a Manager serves.
 type activeRun struct {
 	started time.Time
+	// root is the run's files, or nil if it passes sessions through to
+	// Options.Upstream.
 	root    *os.Root
 	rules   *faults.Engine
 	events  *events.Recorder
@@ -130,6 +137,14 @@ type activeRun struct {
 	lastFault int
 }
 
+// closeFiles closes the run's files, if it has any.
+func (a *activeRun) closeFiles() error {
+	if a.root == nil {
+		return nil
+	}
+	return a.root.Close()
+}
+
 // stopTimers stops every timer armed for the run.
 func (a *activeRun) stopTimers() {
 	for _, stop := range a.stops {
@@ -145,12 +160,18 @@ func Start(w *Workspace, opts Options) (*Manager, error) {
 	if opts.FilesDir != "" && opts.SeedDir != "" {
 		return nil, errors.New("runs: a seed cannot be restored into the files directory, which is served as it is")
 	}
+	if opts.Upstream != nil && (opts.SeedDir != "" || opts.FilesDir != "" || len(opts.Folders) > 0 || len(opts.Owners) > 0) {
+		return nil, errors.New("runs: sessions that pass through to another server have no files of sftpit's own to seed, keep, make folders in or give owners")
+	}
 	logger := cmp.Or(opts.Logger, slog.Default())
 	fixtures, err := w.snapshotSeed(opts.SeedDir)
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{workspace: w, files: cmp.Or(opts.FilesDir, w.FilesDir()), fixtures: fixtures, opts: opts, logger: logger}
+	m := &Manager{workspace: w, fixtures: fixtures, opts: opts, logger: logger}
+	if opts.Upstream == nil {
+		m.files = cmp.Or(opts.FilesDir, w.FilesDir())
+	}
 	cfg := opts.Server
 	cfg.Handler, cfg.Hooks = m.handle, m.hooks()
 	cfg.Logger = cmp.Or(cfg.Logger, logger)
@@ -171,7 +192,8 @@ func Start(w *Workspace, opts Options) (*Manager, error) {
 // Server returns the SSH server that serves the runs.
 func (m *Manager) Server() *sshfront.Server { return m.srv }
 
-// FilesDir returns the directory of the files that clients see.
+// FilesDir returns the directory of the files that clients see, or "" if
+// sessions pass through to Options.Upstream.
 func (m *Manager) FilesDir() string { return m.files }
 
 // Close stops the server, as sshfront.Server.Close does, and ends the
@@ -183,7 +205,7 @@ func (m *Manager) Close() error {
 	defer m.resetting.Unlock()
 	m.closed = true
 	m.current.stopTimers()
-	if closeErr := m.current.root.Close(); closeErr != nil {
+	if closeErr := m.current.closeFiles(); closeErr != nil {
 		err = errors.Join(err, fmt.Errorf("runs: close the run's files: %w", closeErr))
 	}
 	return err
@@ -229,7 +251,7 @@ func (m *Manager) Reset(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 
-	if err := current.root.Close(); err != nil {
+	if err := current.closeFiles(); err != nil {
 		m.logger.Warn("closing the files of the previous run failed", "err", err)
 	}
 	m.srv.Resume()
@@ -284,7 +306,7 @@ func (m *Manager) restart(ctx context.Context, current *activeRun) (*activeRun, 
 	if err := m.srv.Pause(ctx); err != nil {
 		return nil, fmt.Errorf("runs: wait for the run's sessions to finish: %w", err)
 	}
-	if m.opts.FilesDir == "" {
+	if m.opts.FilesDir == "" && m.opts.Upstream == nil {
 		if err := m.workspace.clearFiles(); err != nil {
 			return nil, err
 		}
@@ -348,15 +370,37 @@ func (m *Manager) Status() Status {
 	return s
 }
 
-// begin starts a run, with no faults, the seed snapshot restored into the
-// workspace's files if it serves them, and a home directory for each user
-// and the folders made in it. Each run draws a fresh seed for its random
-// decisions.
-func (m *Manager) begin() (_ *activeRun, err error) {
+// begin starts a run, with no faults, passing sessions through to
+// Options.Upstream if it is set, or else serving files with the seed
+// snapshot restored into the workspace's files if it serves them, and a
+// home directory for each user and the folders made in it. Each run draws a
+// fresh seed for its random decisions.
+func (m *Manager) begin() (*activeRun, error) {
 	started, seed := time.Now().UTC(), faults.RandomSeed()
+	rec := events.NewRecorder(started, maxEvents)
+	rules, err := faults.New(nil, seed, faults.Options{Logger: m.logger, Record: rec.Record})
+	if err != nil {
+		return nil, err
+	}
+	run := &activeRun{started: started, rules: rules, events: rec, hooks: connectionHooks(rules, m.logger, rec.Record)}
+	var open Opener
+	if m.opts.Upstream != nil {
+		open = upstreamOpener(m.opts.Upstream, rec.Record)
+	} else if run.root, open, err = m.prepareFiles(); err != nil {
+		return nil, err
+	}
+	run.handler = Handler(open, rules, m.opts.Policy, sftpproxy.Options{ReplyOrder: m.opts.ReplyOrder, Logger: m.logger, Record: rec.Record})
+	rec.Record(events.Event{Kind: events.RunStarted, Run: &events.Run{Seed: strconv.FormatUint(uint64(seed), 10)}, Rules: &events.Rules{Revision: rules.Revision()}})
+	return run, nil
+}
+
+// prepareFiles opens the run's files, with the seed snapshot restored into
+// them if there is one, and a home directory for each user and the folders
+// made in them, and returns them and an Opener of sessions on them.
+func (m *Manager) prepareFiles() (_ *os.Root, _ Opener, err error) {
 	root, err := os.OpenRoot(m.files)
 	if err != nil {
-		return nil, fmt.Errorf("runs: open run files: %w", err)
+		return nil, nil, fmt.Errorf("runs: open run files: %w", err)
 	}
 	defer func() {
 		if err != nil {
@@ -365,39 +409,25 @@ func (m *Manager) begin() (_ *activeRun, err error) {
 	}()
 	embedded, err := backend.New(root, backend.Options{Limits: m.opts.Limits, Logger: m.logger})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m.fixtures != nil {
 		if err := m.fixtures.restore(embedded); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for _, u := range m.opts.Server.Users {
 		home := path.Join(u.Root, u.Home)
 		if err := embedded.MkdirAll(home, nil); err != nil {
-			return nil, fmt.Errorf("runs: create home %s for %s: %w", home, u.Name, err)
+			return nil, nil, fmt.Errorf("runs: create home %s for %s: %w", home, u.Name, err)
 		}
 	}
 	for _, folder := range m.opts.Folders {
 		if err := embedded.MkdirAll(folder.Path, folder.Owner); err != nil {
-			return nil, fmt.Errorf("runs: create folder %s: %w", folder.Path, err)
+			return nil, nil, fmt.Errorf("runs: create folder %s: %w", folder.Path, err)
 		}
 	}
-
-	rec := events.NewRecorder(started, maxEvents)
-	rules, err := faults.New(nil, seed, faults.Options{Logger: m.logger, Record: rec.Record})
-	if err != nil {
-		return nil, err
-	}
-	rec.Record(events.Event{Kind: events.RunStarted, Run: &events.Run{Seed: strconv.FormatUint(uint64(seed), 10)}, Rules: &events.Rules{Revision: rules.Revision()}})
-	return &activeRun{
-		started: started,
-		root:    root,
-		rules:   rules,
-		events:  rec,
-		handler: Handler(embedded, rules, m.opts.Policy, m.opts.Owners, sftpproxy.Options{ReplyOrder: m.opts.ReplyOrder, Logger: m.logger, Record: rec.Record}),
-		hooks:   connectionHooks(rules, m.logger, rec.Record),
-	}, nil
+	return root, EmbeddedOpener(embedded, m.opts.Owners), nil
 }
 
 func (m *Manager) active() *activeRun {

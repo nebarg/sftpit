@@ -160,7 +160,7 @@ func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits
 		if opts.Logger == nil {
 			opts.Logger = logger
 		}
-		handler = runs.Handler(embedded, nil, config.Policy{}, nil, opts)
+		handler = runs.Handler(runs.EmbeddedOpener(embedded, nil), nil, config.Policy{}, opts)
 	}
 	var sessions sync.WaitGroup
 	s := &server{files: workspace.FilesDir(), wait: sessions.Wait}

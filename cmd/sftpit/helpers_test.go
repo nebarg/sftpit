@@ -92,7 +92,10 @@ func startServe(t *testing.T, args ...string) *running {
 	out := s.stdout.String()
 	s.addr = addrLine.FindStringSubmatch(out)[1]
 	s.apiAddr = apiLine.FindStringSubmatch(out)[1]
-	s.filesDir = filesLine.FindStringSubmatch(out)[1]
+	// A server that passes sessions through has no files of its own.
+	if m := filesLine.FindStringSubmatch(out); m != nil {
+		s.filesDir = m[1]
+	}
 	return s
 }
 

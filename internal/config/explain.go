@@ -28,17 +28,24 @@ func Explain(opts Options) ([]byte, error) {
 		EnvFile:       r.envFiles,
 		ScenariosDir:  cfg.Scenarios.Dir(),
 		Server:        serverConfig{SFTPListen: cfg.SFTPListen, HTTPListen: cfg.HTTPListen, HostKey: cmp.Or(cfg.HostKeyDir, hostKeyWorkspace), ReplyOrder: cfg.ReplyOrder.String(), LegacyAlgorithms: cfg.LegacyAlgorithms},
-		Storage: storageConfig{
+	}
+	if up := cfg.Upstream; up != nil {
+		f.Upstream = &upstreamConfig{Address: up.Address, User: up.User, PasswordEnv: up.PasswordEnv, Key: up.KeyFile, HostKey: up.HostKey, KnownHosts: up.KnownHosts}
+	} else {
+		f.Storage = storageConfig{
 			SeedDir:       cfg.SeedDir,
 			FilesDir:      r.filesDir,
 			MaxFileBytes:  &cfg.Limits.MaxFileBytes,
 			MaxTotalBytes: &cfg.Limits.MaxTotalBytes,
 			MaxFiles:      &cfg.Limits.MaxFiles,
 			MaxOpenFiles:  &cfg.Limits.MaxOpenFiles,
-		},
+		}
 	}
 	for i, u := range r.file.Users {
-		f.Users = append(f.Users, userConfig{Name: u.Name, PasswordEnv: u.PasswordEnv, Home: cfg.Users[i].Home})
+		f.Users = append(f.Users, userConfig{Name: u.Name, PasswordEnv: u.PasswordEnv})
+		if cfg.Upstream == nil {
+			f.Users[i].Home = cfg.Users[i].Home
+		}
 		if u.AuthorizedKeys != "" {
 			f.Users[i].AuthorizedKeys = resolvePath(r.dir, u.AuthorizedKeys)
 		}
@@ -90,7 +97,7 @@ func (r *reading) header(configFile string) string {
 	if r.cfg.DefaultCredentials {
 		fmt.Fprintf(&b, "#\n# No users are configured, so sftpit accepts the user %s with the password %s.\n", DefaultUser, DefaultPassword)
 	}
-	names := slices.Sorted(maps.Keys(referencedSecrets(r.file.Users)))
+	names := slices.Sorted(maps.Keys(referencedSecrets(r.file.Users, r.cfg.Upstream)))
 	if len(names) > 0 {
 		b.WriteString("#\n# Secrets, whose values are never shown:\n")
 	}
