@@ -192,6 +192,32 @@ func TestConnectReportsAServerThatIsNotThere(t *testing.T) {
 	}
 }
 
+func TestConnectSaysWhenTheServerClosesTheConnectionAtOnce(t *testing.T) {
+	// The listener closes each connection as it accepts it, as a server
+	// does when too many connections are logging in to it at once.
+	ln := listen(t)
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+
+	_, err := upstream.Connect(t.Context(), upstream.Config{
+		Address:  ln.Addr().String(),
+		User:     testUser,
+		Password: testPassword,
+		HostKey:  ssh.FingerprintSHA256(hostKeys[0].PublicKey()),
+	})
+	if want := ln.Addr().String() + " closed the connection before sftpit could log in"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Connect returned %v, want an error that says %q", err, want)
+	}
+}
+
 func TestConnectStopsWhenCancelled(t *testing.T) {
 	// The listener accepts connections, but nothing answers them.
 	ln := listen(t)
@@ -305,6 +331,10 @@ func TestClosingAnOpenedChannelEndsItsConnection(t *testing.T) {
 		t.Errorf("Close: %v", err)
 	}
 	testutil.Receive(t, disconnected)
+	// The server may close the connection first, which is no error.
+	if err := channel.Close(); err != nil {
+		t.Errorf("Close of a closed connection: %v", err)
+	}
 }
 
 func TestReadKeyRefusesAKeyThatNeedsAPassphrase(t *testing.T) {

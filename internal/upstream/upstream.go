@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -156,6 +157,8 @@ func (u *Upstream) open(ctx context.Context, algorithms []string) (io.ReadWriteC
 	switch {
 	case err == nil:
 		channel, err = startSFTP(ssh.NewClient(sshConn, channels, requests), u.cfg.Address)
+	case offered == nil && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)):
+		err = fmt.Errorf("upstream: %s closed the connection before sftpit could log in, as a server does when too many connections are logging in to it at once: %w", u.cfg.Address, err)
 	case offered == nil:
 		err = fmt.Errorf("upstream: connect to %s: %w", u.cfg.Address, err)
 	default:
@@ -181,8 +184,13 @@ type channel struct {
 	client *ssh.Client
 }
 
+// Close closes the session's connection, unless the server has already
+// closed it.
 func (c *channel) Close() error {
-	return c.client.Close()
+	if err := c.client.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+	return nil
 }
 
 func startSFTP(client *ssh.Client, address string) (io.ReadWriteCloser, error) {
