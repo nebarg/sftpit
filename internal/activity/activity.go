@@ -38,7 +38,8 @@ type Line struct {
 
 	// Kind says what it was: connected, disconnected, connection_failed,
 	// upload, download, open, listing, check, delete, rename, mkdir,
-	// rmdir, setstat, realpath, statvfs, outage, fault or other.
+	// rmdir, setstat, realpath, statvfs, outage, fault, upstream_failed or
+	// other.
 	Kind   string `json:"kind"`
 	Path   string `json:"path,omitempty"`
 	Target string `json:"target,omitempty"`
@@ -51,6 +52,10 @@ type Line struct {
 
 	// ReadOnly is the read-only path that refused a request.
 	ReadOnly string `json:"read_only,omitempty"`
+
+	// Error says why the server that sessions pass through to refused or
+	// ended a session.
+	Error string `json:"error,omitempty"`
 
 	// Bytes is what a transfer moved, and Duration how long the line took:
 	// a transfer from its open to its close, a connection from its login
@@ -181,6 +186,9 @@ func (b *builder) add(e events.Event) {
 		b.operation(e)
 	case events.Transfer:
 		b.transfer(e)
+	case events.UpstreamFailed:
+		l := b.newLine(e, "upstream_failed")
+		l.Outcome, l.Error = Failed, e.Error
 	}
 }
 

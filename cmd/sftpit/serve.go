@@ -285,7 +285,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	sftpServed := make(chan error, 1)
 	go func() { sftpServed <- srv.Serve(sftp) }()
 	api := &http.Server{
-		Handler:           control.Handler(manager, control.Options{Hosts: cfg.ControlHosts, Server: serverInfo(cfg, sftpLn.Addr().String(), manager.FilesDir(), hostKeys)}),
+		Handler:           control.Handler(manager, control.Options{Hosts: cfg.ControlHosts, Server: serverInfo(cfg, sftpLn.Addr().String(), manager.FilesDir(), upstreamKey, hostKeys)}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
@@ -489,8 +489,9 @@ func printBanner(w io.Writer, addr, apiAddr, files string, upstreamKey ssh.Publi
 }
 
 // serverInfo describes the server that serves SFTP on sftpAddr, with its
-// files in files, as the control API reports it.
-func serverInfo(cfg *config.Config, sftpAddr, files string, hostKeys []ssh.Signer) control.Server {
+// files in files or passing sessions through to cfg's upstream, whose host
+// key is upstreamKey, as the control API reports it.
+func serverInfo(cfg *config.Config, sftpAddr, files string, upstreamKey ssh.PublicKey, hostKeys []ssh.Signer) control.Server {
 	s := control.Server{
 		SFTPAddress:  sftpAddr,
 		Profile:      cfg.Profile.String(),
@@ -506,6 +507,9 @@ func serverInfo(cfg *config.Config, sftpAddr, files string, hostKeys []ssh.Signe
 	}
 	if cfg.DefaultCredentials {
 		s.DefaultLogin = &control.Login{User: config.DefaultUser, Password: config.DefaultPassword}
+	}
+	if up := cfg.Upstream; up != nil {
+		s.Upstream = &control.Upstream{Address: up.Address, User: up.User, HostKey: control.HostKey{Type: upstreamKey.Type(), Fingerprint: ssh.FingerprintSHA256(upstreamKey)}}
 	}
 	for _, r := range cfg.Policy.ReadOnly {
 		s.ReadOnly = append(s.ReadOnly, control.ReadOnly{PathPrefix: r.PathPrefix, Users: r.Users})

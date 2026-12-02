@@ -33,7 +33,7 @@
       <div class="faults-column">
       <section class="card" aria-labelledby="faults-heading">
         <h2 id="faults-heading" class="card-title">Faults</h2>
-        <p class="lead">Faults apply straight away to every connected client. With every fault off, sftpit is a normal SFTP server.</p>
+        <p id="faults-lead" class="lead">Faults apply straight away to every connected client. With every fault off, sftpit is a normal SFTP server.</p>
         <div id="fault-list" class="fault-list"></div>
         <p id="no-faults" class="empty" hidden>No faults. sftpit is behaving as a normal SFTP server.</p>
         <details id="save-scenario" class="save-scenario" hidden>
@@ -182,7 +182,7 @@
         </div>
         <button id="start-again" type="button" class="secondary">Start again…</button>
       </div>
-      <div class="card scroll">
+      <div id="file-table" class="card scroll">
         <table class="files">
           <thead>
             <tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Last changed</th><th scope="col"><span class="visually-hidden">Download</span></th></tr>

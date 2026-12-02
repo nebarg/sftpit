@@ -148,6 +148,17 @@ function showServer(server) {
     show($("files-lead"), "The files clients see. They are kept, so Start again turns every fault off and leaves them as they are.");
     show($("reset-hint"), "Turns every fault off. The files stay as they are.");
   }
+  const up = server.upstream;
+  if (up) {
+    show($("faults-lead"), `Faults apply straight away to every connected client. With every fault off, sessions pass through to ${up.address} unchanged.`);
+    show($("no-faults"), `No faults. Sessions pass through to ${up.address} unchanged.`);
+    show(
+      $("files-lead"),
+      `sftpit passes every session through to ${up.address}, logged in as ${up.user}, so the files are on that server and are not shown here. Only faults apply: Start again turns every fault off and disconnects clients, and leaves the files on ${up.address} as they are.`,
+    );
+    $("file-table").hidden = true;
+    show($("reset-hint"), `Turns every fault off and disconnects clients. The files on ${up.address} stay as they are.`);
+  }
 }
 
 // --- Faults ---
@@ -662,6 +673,9 @@ async function addCustom(event) {
 // --- Files ---
 
 async function loadFiles() {
+  if (state.server.upstream) {
+    return;
+  }
   try {
     const { files, deleted } = await get("/api/files");
     show($("file-rows"), treeRows(withDeleted(files, deleted).filter((f) => f.path !== "/")).map(fileRow));
@@ -698,7 +712,12 @@ function fileTag(file) {
 }
 
 async function startAgain() {
-  const files = state.server.keeps_files ? " and leave the files as they are" : ", delete what clients wrote and restore the starting files";
+  const up = state.server.upstream;
+  const files = up
+    ? ` and leave the files on ${up.address} as they are`
+    : state.server.keeps_files
+      ? " and leave the files as they are"
+      : ", delete what clients wrote and restore the starting files";
   if (!confirm(`Turn every fault off${files}? Connected clients are disconnected.`)) {
     return;
   }

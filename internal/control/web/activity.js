@@ -39,6 +39,7 @@ const verbs = {
   statvfs: ["Checked free space", "Checking free space failed"],
   outage: ["Server went down", "Server went down"],
   fault: ["Fault", "Fault"],
+  upstream_failed: ["Upstream session failed", "Upstream session failed"],
   other: ["Request", "Request failed"],
 };
 
@@ -116,6 +117,9 @@ function lineNotes(line) {
   }
   if (line.repeat) {
     notes.push(`This file was also downloaded at ${formatClock(line.repeat.time)}.`);
+  }
+  if (line.error) {
+    notes.push(`Reason: ${line.error}.`);
   }
   return notes;
 }

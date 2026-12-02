@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -36,12 +37,13 @@ func upstreamOpener(u *Upstream, record func(events.Event)) Opener {
 		backend, err := u.Open(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
-				failed(err.Error())
+				// The event is for people to read, who need no package name.
+				failed(strings.TrimPrefix(err.Error(), "upstream: "))
 			}
 			return nil, err
 		}
 		return &upstreamSession{ReadWriteCloser: backend, ended: sync.OnceFunc(func() {
-			failed("upstream: " + u.Address + " ended the session")
+			failed(u.Address + " ended the session")
 		})}, nil
 	}
 }

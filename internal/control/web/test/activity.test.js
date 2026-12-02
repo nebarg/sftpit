@@ -28,6 +28,13 @@ test("a failure sftpit did not cause is an error", () => {
   assert.equal(isProblem(line({ outcome: "failed" })), true);
 });
 
+test("a session the upstream server refused or ended says why", () => {
+  const d = describeLine(line({ kind: "upstream_failed", outcome: "failed", user: "test", error: "staging.example.com:22 ended the session" }));
+  assert.equal(d.verb, "Upstream session failed");
+  assert.equal(d.tone, "error");
+  assert.deepEqual(d.notes, ["Reason: staging.example.com:22 ended the session."]);
+});
+
 test("a check that finds nothing is an expected answer, not a problem", () => {
   const missing = line({ kind: "check", outcome: "failed", path: "/in/a.csv", reason: "no_such_file" });
   const d = describeLine(missing);

@@ -1,8 +1,11 @@
 package control_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -129,4 +132,16 @@ func get(t *testing.T, api http.Handler, path string, headers map[string]string)
 	rec := httptest.NewRecorder()
 	api.ServeHTTP(rec, req)
 	return rec.Result()
+}
+
+func TestFilesAreAConflictWhenSessionsPassThrough(t *testing.T) {
+	_, api := start(t, runs.Options{Upstream: &runs.Upstream{Address: "staging.example.com:22", Open: func(context.Context) (io.ReadWriteCloser, error) {
+		return nil, errors.New("not used")
+	}}})
+	for _, path := range []string{"/api/files", "/api/files/content?path=/orders.csv"} {
+		code, body := call(t, api, "GET", path, "")
+		if code != http.StatusConflict || !strings.Contains(fmt.Sprint(body["error"]), "pass through to another server") {
+			t.Errorf("GET %s = %d %v, want 409 saying that sessions pass through", path, code, body)
+		}
+	}
 }

@@ -34,13 +34,26 @@ type Server struct {
 
 	ReadOnly []ReadOnly `json:"read_only"`
 
-	// Files is the directory of the files clients see.
-	Files string `json:"files"`
+	// Files is the directory of the files clients see, or "" if sessions
+	// pass through to Upstream.
+	Files string `json:"files,omitempty"`
+
+	// Upstream is the server that every session passes through to, if
+	// any, in place of files of sftpit's own.
+	Upstream *Upstream `json:"upstream,omitempty"`
 
 	// KeepsFiles reports whether resets and restarts leave the files as
 	// they are, as they do for a directory of the host's served as it is,
 	// rather than a reset restoring the starting files.
 	KeepsFiles bool `json:"keeps_files"`
+}
+
+// Upstream describes the server that sessions pass through to: where it
+// is, the account sftpit logs in as and the host key it trusted.
+type Upstream struct {
+	Address string  `json:"address"`
+	User    string  `json:"user"`
+	HostKey HostKey `json:"host_key"`
 }
 
 // HostKey is one of the server's host keys.

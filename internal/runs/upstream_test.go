@@ -114,8 +114,8 @@ func TestARefusedUpstreamSessionIsRecorded(t *testing.T) {
 		t.Error("an SFTP session started though the upstream refused it")
 	}
 	e := awaitEvent(t, m.Events(), events.UpstreamFailed)
-	if e.Error != refused.Error() || e.User != testUser || e.Connection == 0 {
-		t.Errorf("recorded %+v, want the refusal for %s's connection", e, testUser)
+	if want := "log in to " + upstreamAddress + " as deploy: refused"; e.Error != want || e.User != testUser || e.Connection == 0 {
+		t.Errorf("recorded %+v, want %q for %s's connection", e, want, testUser)
 	}
 }
 
@@ -129,7 +129,7 @@ func TestAnUpstreamThatEndsASessionIsRecorded(t *testing.T) {
 		t.Error("a request succeeded after the upstream ended its session")
 	}
 	e := awaitEvent(t, m.Events(), events.UpstreamFailed)
-	if want := "upstream: " + upstreamAddress + " ended the session"; e.Error != want || e.User != testUser {
+	if want := upstreamAddress + " ended the session"; e.Error != want || e.User != testUser {
 		t.Errorf("recorded %+v, want %q for %s", e, want, testUser)
 	}
 }

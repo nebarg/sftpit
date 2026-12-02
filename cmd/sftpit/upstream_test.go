@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/nebarg/sftpit/internal/control"
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/testutil"
 )
@@ -144,6 +146,18 @@ func TestServePassesSessionsThroughToAnUpstream(t *testing.T) {
 	var rf readyFile
 	if b, err := os.ReadFile(ready); err != nil || json.Unmarshal(b, &rf) != nil || rf.Upstream != st.addr || rf.Files != "" {
 		t.Errorf("the ready file holds %+v (%v), want the upstream's address and no files", rf, err)
+	}
+
+	resp, err := http.Get("http://" + s.apiAddr + "/api/server")
+	if err != nil {
+		t.Fatalf("GET /api/server: %v", err)
+	}
+	var server control.Server
+	err = json.NewDecoder(resp.Body).Decode(&server)
+	resp.Body.Close()
+	want := control.Upstream{Address: st.addr, User: stagingUser, HostKey: control.HostKey{Type: "ssh-ed25519", Fingerprint: fingerprint}}
+	if err != nil || server.Upstream == nil || *server.Upstream != want || server.Files != "" {
+		t.Errorf("/api/server gives upstream %+v and files %q (%v), want %+v and none", server.Upstream, server.Files, err, want)
 	}
 
 	c := s.dial(t, "test", "test")

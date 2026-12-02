@@ -87,6 +87,8 @@ func fileStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, runs.ErrNotFile):
 		return http.StatusBadRequest
+	case errors.Is(err, runs.ErrNoFiles):
+		return http.StatusConflict
 	}
 	return statusFor(err)
 }

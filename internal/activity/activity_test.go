@@ -61,7 +61,7 @@ func summary(lines []Line) string {
 	var b strings.Builder
 	for _, l := range lines {
 		fmt.Fprintf(&b, "%d %s %s", l.ID, l.Kind, l.Outcome)
-		for _, kv := range []struct{ k, v string }{{"path", l.Path}, {"reason", l.Reason}, {"read_only", l.ReadOnly}, {"remote", l.Remote}, {"client", l.Client}} {
+		for _, kv := range []struct{ k, v string }{{"path", l.Path}, {"reason", l.Reason}, {"read_only", l.ReadOnly}, {"remote", l.Remote}, {"client", l.Client}, {"error", l.Error}} {
 			if kv.v != "" {
 				fmt.Fprintf(&b, " %s=%s", kv.k, kv.v)
 			}
@@ -124,6 +124,17 @@ func TestLines(t *testing.T) {
   readdir eof ok
   close ok ok
 11 disconnected ok took=9s
+`,
+		},
+		{
+			"a session that the upstream server refused",
+			append(login(),
+				events.Event{Kind: events.UpstreamFailed, Connection: 1, User: "test", Error: "log in to staging:22 as deploy: refused"},
+				events.Event{Kind: events.Disconnected, Connection: 1, User: "test"},
+			),
+			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
+3 upstream_failed failed error=log in to staging:22 as deploy: refused
+4 disconnected ok took=2s
 `,
 		},
 		{
