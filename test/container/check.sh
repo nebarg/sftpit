@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs the example in examples/compose with a stand-in application that
 # reaches sftpit over the compose network, then checks that the host reaches
-# the API on loopback only. It needs the sftpit:local image, from
-# make image.
+# the API on loopback only. Along the way, an sftpit passes sessions through
+# to an atmoz/sftp server standing in for a staging server. It needs the
+# sftpit:local image, from make image.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -19,6 +20,12 @@ trap '$compose down --volumes --remove-orphans; rm -rf "$SFTPIT_KEYS_DIR" "$SFTP
 ssh-keygen -q -t ed25519 -N '' -C sftpit-container-check -f "$SFTPIT_KEYS_DIR/id"
 chmod 755 "$SFTPIT_KEYS_DIR"
 chmod 644 "$SFTPIT_KEYS_DIR/id" "$SFTPIT_KEYS_DIR/id.pub"
+
+# sftpit trusts the staging server's host key by its fingerprint, as it would
+# a real one's after confirming it with whoever runs it.
+$compose up --detach --wait staging
+STAGING_HOST_KEY="$($compose exec -T staging ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d ' ' -f 2)"
+export STAGING_HOST_KEY
 
 $compose run --rm client
 

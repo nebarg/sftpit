@@ -8,7 +8,10 @@
 # mounted writes to the folder mounted in their home and keeps what they
 # wrote across a reset. The owners are checked in bar's folder in, which is
 # in the container's own file system, since a folder mounted from macOS shows
-# every file as root's, whatever owner the container gives it.
+# every file as root's, whatever owner the container gives it. Last, checks
+# that the service passthrough passes sessions through to the staging
+# server, that faults change what is on it, and that a reset leaves it as
+# it is.
 set -eu
 
 api=http://sftpit:8122/api
@@ -91,3 +94,57 @@ curl --silent --show-error $bar --upload-file /tmp/report.csv sftp://mounted:22/
 curl --silent --show-error $bar sftp://mounted:22/in/ | grep -Eq '^-.* 1001 +100 .* report\.csv$' ||
 	fail "the upload does not belong to uid 1001 and group 100: $(curl --silent $bar sftp://mounted:22/in/)"
 ok 'the upload belongs to uid 1001 and group 100'
+
+await passthrough
+passthrough=http://passthrough:8122/api
+case "$(control "$passthrough/server")" in
+*'"upstream":{"address":"staging:22","user":"deploy"'*) ok 'the API names the staging server' ;;
+*) fail "the API does not name the staging server: $(control "$passthrough/server")" ;;
+esac
+code="$(curl --silent --output /dev/null --write-out '%{http_code}' "$passthrough/files")"
+[ "$code" = 409 ] || fail "the files API answered $code, want 409"
+ok 'the files API answers 409'
+
+through='--insecure --user test:test'
+staging='--insecure --user deploy:staging'
+control --request POST --data '{"preset": "upload_stops_partway", "folder": "/upload", "first": 1}' "$passthrough/faults" >/dev/null ||
+	fail 'the fault was not turned on'
+# shellcheck disable=SC2086
+if curl --silent $through --upload-file /tmp/orders.csv sftp://passthrough:22/upload/orders.csv; then
+	fail 'the first upload through sftpit succeeded'
+fi
+# shellcheck disable=SC2086
+size="$(curl --silent --show-error $staging sftp://staging:22/upload/orders.csv | wc -c)"
+[ "$size" -gt 0 ] && [ "$size" -lt 65536 ] || fail "staging holds $size bytes after the upload stopped partway"
+ok "the upload that stopped partway left $size bytes on staging"
+# shellcheck disable=SC2086
+curl --silent --show-error $through --upload-file /tmp/orders.csv sftp://passthrough:22/upload/orders.csv ||
+	fail 'the retry through sftpit failed'
+# shellcheck disable=SC2086
+curl --silent --show-error $staging --output /tmp/staged.csv sftp://staging:22/upload/orders.csv
+cmp -s /tmp/orders.csv /tmp/staged.csv || fail 'staging does not hold the file uploaded through sftpit'
+ok 'staging holds the file uploaded through sftpit'
+
+control --request POST --data '{"preset": "deletes_fail"}' "$passthrough/faults" >/dev/null || fail 'the fault was not turned on'
+# shellcheck disable=SC2086
+if curl --silent $through --quote 'rm /upload/orders.csv' sftp://passthrough:22/upload/ >/dev/null; then
+	fail 'a delete through sftpit succeeded despite the fault'
+fi
+# shellcheck disable=SC2086
+curl --silent --show-error $staging --output /dev/null sftp://staging:22/upload/orders.csv ||
+	fail 'the file is gone from staging though the delete was refused'
+ok 'a refused delete leaves the file on staging'
+
+control --request POST "$passthrough/reset" >/dev/null || fail 'the reset failed'
+# shellcheck disable=SC2086
+curl --silent --show-error $staging --output /tmp/staged.csv sftp://staging:22/upload/orders.csv
+cmp -s /tmp/orders.csv /tmp/staged.csv || fail 'the reset changed the file on staging'
+ok 'a reset leaves the files on staging as they are'
+# shellcheck disable=SC2086
+curl --silent --show-error $through --quote 'rm /upload/orders.csv' sftp://passthrough:22/upload/ >/dev/null ||
+	fail 'a delete through sftpit failed after the reset'
+# shellcheck disable=SC2086
+if curl --silent $staging --output /dev/null sftp://staging:22/upload/orders.csv; then
+	fail 'the file is still on staging after the delete'
+fi
+ok 'a delete through sftpit removes the file from staging'

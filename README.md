@@ -164,7 +164,7 @@ curl http://127.0.0.1:8122/api/faults/deletes-fail-1
 curl -X POST -H 'Sftpit-Control: 1' http://127.0.0.1:8122/api/reset
 ```
 
-A reset removes every fault, disconnects every client, deletes what clients wrote and restores the starting files. With [`--files-dir`](#running-sftpit), it leaves the files as they are.
+A reset removes every fault, disconnects every client, deletes what clients wrote and restores the starting files. With [`--files-dir`](#running-sftpit), or [`--upstream`](#passing-sessions-through-to-another-server), it leaves the files as they are.
 
 Every request that changes something must include the `Sftpit-Control` header, with any value. Browsers cannot send it from other websites, so a web page cannot change sftpit.
 
@@ -187,10 +187,10 @@ Every request that changes something must include the `Sftpit-Control` header, w
 | `POST /api/reset` | Removes every fault, scenarios' included, disconnects every client and restores the starting files, unless the files are kept, answering 204. |
 | `POST /api/release` | Releases the requests `hold` faults are holding and the connections `freeze` faults are freezing. |
 | `GET /api/activity` | What clients did, as lines. `?limit=N` gives the latest N, 500 by default. |
-| `GET /api/files` | The server's files, with sizes, modes and times, in `files`, and the starting files that clients deleted or moved, with their sizes, in `deleted`. `?path=/folder` lists one folder and what is in it; `?hash=true` adds SHA-256 hashes. |
-| `GET /api/files/content?path=…` | Downloads one file. |
+| `GET /api/files` | The server's files, with sizes, modes and times, in `files`, and the starting files that clients deleted or moved, with their sizes, in `deleted`. `?path=/folder` lists one folder and what is in it; `?hash=true` adds SHA-256 hashes. Answers 409 when sessions pass through to another server. |
+| `GET /api/files/content?path=…` | Downloads one file. Answers 409 when sessions pass through to another server. |
 | `GET /api/status` | Whether the SFTP server is up, down or restarting, and when it started or was last reset. |
-| `GET /api/server` | How to connect: the SFTP address, users and host-key fingerprints, and the folder of the files and whether it is kept. |
+| `GET /api/server` | How to connect: the SFTP address, users and host-key fingerprints, and the folder of the files and whether it is kept. When sessions pass through to another server, `upstream` gives its `address`, the `user` sftpit logs in as and the `host_key` it trusted, in place of the folder. |
 
 Errors are answered as `{"error": "..."}`.
 
@@ -246,7 +246,7 @@ sftpit serve --sftp-listen 127.0.0.1:0 --http-listen 127.0.0.1:0 --ready-file ./
 }
 ```
 
-The file is written in one go, so a reader never sees part of it, and it is removed when sftpit stops.
+When sessions pass through to another server, `upstream` gives its address in place of `files`. The file is written in one go, so a reader never sees part of it, and it is removed when sftpit stops.
 
 </details>
 
@@ -264,6 +264,7 @@ By default sftpit serves SFTP on `127.0.0.1:2122` and the dashboard and API on `
 | `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise. Off by default. |
 | `--seed-dir DIR` | Start with a copy of the files in `DIR`, which a reset restores. |
 | `--files-dir DIR` | Serve the files in `DIR` and keep what clients write there, as a real server would. |
+| `--upstream ADDR` | Pass every session through to another SFTP server, such as a staging server, instead of serving files. See [Passing sessions through to another server](#passing-sessions-through-to-another-server). |
 | `--config FILE` | Read users and settings from a configuration file. |
 | `--scenario NAME` | Turn a [scenario](#scenarios) on at startup. |
 | `--log-level LEVEL` | `debug` adds a line for every SFTP request; `warn` and `error` log less. `info` is the default. |
@@ -410,6 +411,72 @@ scenarios:
 
 </details>
 
+## Passing sessions through to another server
+
+sftpit can sit in front of another SFTP server, such as a staging server, and pass every session through to it. Clients connect to sftpit as before, and their requests go to the other server, the upstream server. Faults apply in between, so you can make an integration that works against staging fail in the ways it may fail in production.
+
+```bash
+SFTPIT_UPSTREAM_PASSWORD='...' ./bin/sftpit serve --upstream staging.example.com --upstream-user deploy --upstream-host-key SHA256:...
+```
+
+With every fault off, the upstream server answers every request, so clients see its files, its errors and its limits.
+
+| Flag | Effect |
+|---|---|
+| `--upstream ADDR` | The upstream server's host, or host and port. The port is 22 if not given. |
+| `--upstream-user NAME` | The account sftpit logs in to the upstream server as. It logs in with the password in the environment variable `SFTPIT_UPSTREAM_PASSWORD`, which can also come from a file that `--env-file` names. |
+| `--upstream-key FILE` | Log in with the private key in `FILE` instead of a password. The key must not need a passphrase. |
+| `--upstream-host-key SHA256:...` | The fingerprint of the upstream server's host key. sftpit refuses a server that offers no key with this fingerprint. |
+
+In the configuration file, the same settings go under `upstream`, and flags override them:
+
+```yaml
+upstream:
+  address: "staging.example.com:22"
+  user: "deploy"
+  password_env: "STAGING_PASSWORD" # SFTPIT_UPSTREAM_PASSWORD if not given; or key: "./keys/deploy", a private key without a passphrase
+  host_key: "SHA256:..." # or known_hosts: "./known_hosts"
+```
+
+<details>
+<summary><b>Trusting the upstream server</b></summary>
+
+sftpit checks the upstream server's host key before it logs in, so that it never sends the password or a client's files to a server other than the one you meant. Give the key's fingerprint with `--upstream-host-key` or `host_key`, or a `known_hosts` file that lists the server. Without either, sftpit does not start, and prints the fingerprints of the keys the server offers, with the flag to trust one:
+
+```text
+sftpit serve: upstream: no host key to check staging.example.com:22 against; it offered ssh-ed25519 SHA256:..., ssh-rsa SHA256:...
+To trust staging.example.com:22, confirm one of its keys with whoever runs it, then give it with
+--upstream-host-key, or as host_key under upstream in the config file:
+  --upstream-host-key SHA256:...
+```
+
+Confirm the fingerprint with whoever runs the server before you trust it. On the server, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints it.
+
+sftpit also refuses to start if the upstream server is sftpit itself.
+
+</details>
+
+<details>
+<summary><b>How sessions pass through</b></summary>
+
+- sftpit connects to the upstream server once when it starts, to check its host key and the login. If either fails, sftpit does not start. In Docker Compose, a staging server in the same project must be listening first: give it a healthcheck, and list it under the sftpit service's `depends_on` with `condition: service_healthy`.
+- Each client session then opens a session of its own on the upstream server. If the upstream server refuses it or ends it, the client's session ends, and the dashboard's activity shows "Upstream session failed" with the reason.
+- Clients log in to sftpit as sftpit's own users, `test` with the password `test` by default. Every session logs in to the upstream server as the one account, so every user sees that account's files. A user's `home` and folders cannot be used.
+- Every session comes from sftpit's address and logs in as the same account. A server that limits how many connections log in at once, such as OpenSSH with its default `MaxStartups`, may refuse some when many clients connect together.
+- Faults apply to every session unless they name a user. When several people or tests share one sftpit, give each a user of their own and name it in their faults.
+- Symlinks are refused, as on sftpit's own files. Of the OpenSSH extensions, only `posix-rename@openssh.com` and `statvfs@openssh.com` are passed through, and only if the upstream server offers them. Other extensions are answered as unsupported.
+
+</details>
+
+<details>
+<summary><b>What changes on the upstream server</b></summary>
+
+Faults change the upstream server's files as they would change sftpit's own. An upload that a fault stops partway leaves the part that was written on the upstream server. A reset turns every fault off and disconnects every client, but cannot restore the upstream server's files.
+
+The upstream server's files are not shown in the dashboard's Files view, and the files API answers 409. `seed_dir`, `files_dir`, the storage limits and folders mounted in the homes cannot be used.
+
+</details>
+
 ## Differences from OpenSSH's server
 
 <details>
@@ -434,7 +501,7 @@ As on OpenSSH, a standard rename fails when the target exists, and `posix-rename
 - **No releases yet.** Build from a clone. The configuration and API may change.
 - **Linux and macOS only.** On Windows, run it in a container or under WSL2.
 - **Local only.** sftpit listens on loopback addresses, or on a container's interfaces. The API has no authentication beyond the `Sftpit-Control` header and a check that requests are addressed to sftpit itself.
-- **Its own files only.** sftpit cannot sit in front of another SFTP server yet.
+- **One account on another server.** When sessions [pass through to another server](#passing-sessions-through-to-another-server), every session logs in to it as the same account, and sftpit must be able to reach it when it starts.
 - **One server for every client.** Faults are shared by every connected client, and so are the files, except the homes of users given on the command line. Tests that run in parallel need an sftpit each, which port `0` and `--ready-file` make easy.
 - **TCP resets vary.** After a reset, what a client reports and how much of a download it keeps varies from run to run, because the operating system may discard data the client had not read yet.
 - **Tested clients:** OpenSSH's `sftp`, phpseclib 2 and 3, Go's pkg/sftp and curl's libssh2. See [what they did under faults](test/clients/README.md).
@@ -450,7 +517,7 @@ make check
 - `make build` writes `bin/sftpit`.
 - `make linux-check` runs `make check` in a Debian container, so the conformance tests run on macOS too.
 - `make clients` builds the client images the integration tests use.
-- `make image` builds the image `sftpit:local`, and `make container-check` runs the compose example with it.
+- `make image` builds the image `sftpit:local`, and `make container-check` runs the compose example with it, along with an sftpit that passes sessions through to an `atmoz/sftp` server.
 - `make vuln` runs govulncheck.
 
 The integration tests in `test/integration` drive real clients against sftpit: OpenSSH's `sftp`, and phpseclib 2 and 3 from container images, skipping a client whose image is missing. The conformance tests in `test/conformance` compare sftpit with OpenSSH's `sftp-server`, and run only on Linux with `openssh-sftp-server` installed.

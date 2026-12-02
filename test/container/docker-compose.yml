@@ -2,9 +2,12 @@
 # application, which runs client.sh with curl, whose SFTP is libssh2's; a
 # second sftpit with a user given in the atmoz/sftp image's form, whose key
 # is mounted as that image expects; and a third with a host folder mounted
-# in a user's home, as that image's README mounts one. check.sh makes the key
-# pair in SFTPIT_KEYS_DIR and the folder SFTPIT_UPLOAD_DIR. Paths are
-# relative to examples/compose.
+# in a user's home, as that image's README mounts one. Then an atmoz/sftp
+# server standing in for a staging server, and a fourth sftpit that passes
+# sessions through to it, trusting the host key whose fingerprint check.sh
+# reads from it into STAGING_HOST_KEY. check.sh makes the key pair in
+# SFTPIT_KEYS_DIR and the folder SFTPIT_UPLOAD_DIR. Paths are relative to
+# examples/compose.
 services:
   client:
     image: 'curlimages/curl:8.11.1'
@@ -12,6 +15,7 @@ services:
       - sftpit
       - listed
       - mounted
+      - passthrough
     entrypoint: ['/bin/sh', '/check/client.sh']
     volumes:
       - '../../test/container:/check:ro'
@@ -26,3 +30,19 @@ services:
     command: ['--control-host', 'mounted', 'bar:pass:1001::upload,in']
     volumes:
       - '${SFTPIT_UPLOAD_DIR}:/home/bar/upload'
+  staging:
+    image: 'atmoz/sftp@sha256:0960390462a4441dbb63698d7c185b76a41ffcee7b78ff4adf275f3e66f9c475'
+    platform: 'linux/amd64'
+    command: ['deploy:staging:::upload']
+    healthcheck:
+      test: ['CMD', 'bash', '-c', 'exec 3<>/dev/tcp/127.0.0.1/22']
+      interval: 1s
+      retries: 60
+  passthrough:
+    image: 'sftpit:local'
+    command: ['--control-host', 'passthrough', '--upstream', 'staging', '--upstream-user', 'deploy', '--upstream-host-key', '${STAGING_HOST_KEY:-}']
+    environment:
+      SFTPIT_UPSTREAM_PASSWORD: staging
+    depends_on:
+      staging:
+        condition: service_healthy
