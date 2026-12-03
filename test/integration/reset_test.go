@@ -34,7 +34,7 @@ func TestOpenSSHAcrossAReset(t *testing.T) {
 		err error
 	}
 	uploaded := make(chan result, 1)
-	cmd := openSSHCommand(t, sftpPath, srv, work, "put big.bin\n")
+	cmd := openSSHCommand(t, sftpPath, srv, work, "-put big.bin\n")
 	go func() {
 		out, err := cmd.CombinedOutput()
 		uploaded <- result{out, err}
@@ -56,8 +56,8 @@ func TestOpenSSHAcrossAReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := <-uploaded
-	if r.err == nil || !strings.Contains(string(r.out), "Connection to 127.0.0.1 closed by remote host.") {
-		t.Errorf("sftp across the reset = %v, want the connection closed:\n%s", r.err, r.out)
+	if got := openSSHOutcome(r.out, r.err); got != lost {
+		t.Errorf("the upload's outcome across the reset is %s, want %s:\n%s", got, lost, r.out)
 	}
 	time.Sleep(200 * time.Millisecond)
 	switch after, err := os.Stat(upload); {

@@ -1,7 +1,6 @@
 package integration
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,8 +10,8 @@ import (
 )
 
 // TestOpenSSHConnectionEvents acts on OpenSSH's connection as the server
-// accepts it and as the server accepts its login, and checks what the
-// client reports.
+// accepts it and as the server accepts its login, and checks that the
+// client fails and the fault acted once.
 func TestOpenSSHConnectionEvents(t *testing.T) {
 	t.Parallel()
 	sftpPath := openSSHOrSkip(t)
@@ -21,9 +20,6 @@ func TestOpenSSHConnectionEvents(t *testing.T) {
 		name    string
 		fault   config.Fault
 		options []string
-		// output holds the forms in which the tested versions of sftp
-		// report the fault.
-		output []string
 		// log is how the fault is logged, after its connection and event.
 		log string
 	}{
@@ -31,48 +27,38 @@ func TestOpenSSHConnectionEvents(t *testing.T) {
 			name:    "a slow connect",
 			fault:   config.Fault{Name: "Event", Steps: []string{"connect"}, Do: "wait", Seconds: new(3.0)},
 			options: []string{"ConnectTimeout=1"},
-			output:  []string{"Connection timed out during banner exchange"},
 			log:     "fault=delay duration=3s",
 		},
 		{
-			name:   "a close at connect",
-			fault:  config.Fault{Name: "Event", Steps: []string{"connect"}, Do: "drop"},
-			output: []string{"kex_exchange_identification: Connection closed by remote host", "Connection closed by 127.0.0.1 port"},
-			log:    "fault=close_connection mode=fin",
+			name:  "a close at connect",
+			fault: config.Fault{Name: "Event", Steps: []string{"connect"}, Do: "drop"},
+			log:   "fault=close_connection mode=fin",
 		},
 		{
 			name:  "a reset at connect",
 			fault: config.Fault{Name: "Event", Steps: []string{"connect"}, Do: "drop", Abrupt: true},
-			// The client reports a reset as its write of its version or
-			// its read of the server's fails, whichever comes first, and
-			// on Linux may name no peer, as the reset leaves none.
-			output: []string{"Connection reset by", "banner exchange: Connection to 127.0.0.1 port"},
-			log:    "fault=close_connection mode=rst",
+			log:   "fault=close_connection mode=rst",
 		},
 		{
 			name:    "a freeze at connect",
 			fault:   config.Fault{Name: "Event", Steps: []string{"connect"}, Do: "freeze", Seconds: new(5.0)},
 			options: []string{"ConnectTimeout=1"},
-			output:  []string{"Connection timed out during banner exchange"},
 			log:     "fault=freeze_connection limit=5s",
 		},
 		{
-			name:   "a close at login",
-			fault:  config.Fault{Name: "Event", Steps: []string{"authenticate"}, Do: "drop", User: testUser},
-			output: []string{"Connection closed by 127.0.0.1 port"},
-			log:    "user=test fault=close_connection mode=fin",
+			name:  "a close at login",
+			fault: config.Fault{Name: "Event", Steps: []string{"authenticate"}, Do: "drop", User: testUser},
+			log:   "user=test fault=close_connection mode=fin",
 		},
 		{
-			name:   "a reset at login",
-			fault:  config.Fault{Name: "Event", Steps: []string{"authenticate"}, Do: "drop", Abrupt: true, User: testUser},
-			output: []string{"Connection reset by 127.0.0.1 port"},
-			log:    "user=test fault=close_connection mode=rst",
+			name:  "a reset at login",
+			fault: config.Fault{Name: "Event", Steps: []string{"authenticate"}, Do: "drop", Abrupt: true, User: testUser},
+			log:   "user=test fault=close_connection mode=rst",
 		},
 		{
-			name:   "a freeze at login",
-			fault:  config.Fault{Name: "Event", Steps: []string{"authenticate"}, Do: "freeze", Seconds: new(1.0), User: testUser},
-			output: []string{"Connection closed by 127.0.0.1 port"},
-			log:    "user=test fault=freeze_connection limit=1s",
+			name:  "a freeze at login",
+			fault: config.Fault{Name: "Event", Steps: []string{"authenticate"}, Do: "freeze", Seconds: new(1.0), User: testUser},
+			log:   "user=test fault=freeze_connection limit=1s",
 		},
 	}
 	for _, tt := range tests {
@@ -84,9 +70,6 @@ func TestOpenSSHConnectionEvents(t *testing.T) {
 			out, err := openSSH(t, sftpPath, srv, t.TempDir(), "ls\n", tt.options...)
 			if err == nil {
 				t.Errorf("sftp succeeded, want the fault to end it:\n%s", out)
-			}
-			if !slices.ContainsFunc(tt.output, func(o string) bool { return strings.Contains(string(out), o) }) {
-				t.Errorf("sftp output contains none of %q:\n%s", tt.output, out)
 			}
 			if got := srv.counts("event-1"); got != (faults.Counts{Matched: 1, Selected: 1, Fired: 1}) {
 				t.Errorf("counts = %+v, want the one connection's event selected and fired", got)

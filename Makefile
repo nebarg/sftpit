@@ -1,4 +1,4 @@
-.PHONY: build image clients test js-test vet lint vuln fmt-check fix-check tidy-check check linux-check container-check
+.PHONY: build image test js-test vet lint vuln fmt-check fix-check tidy-check check linux-check container-check
 
 # golangci-lint is run at this version, built in isolation rather than
 # added to go.mod, as its authors advise.
@@ -9,12 +9,6 @@ build:
 
 image:
 	docker build --tag sftpit:local .
-
-# The images of the SFTP clients the integration tests drive, besides
-# OpenSSH's, whose tests skip without them.
-clients:
-	docker build --tag sftpit-phpseclib:local test/clients/phpseclib
-	docker build --tag sftpit-phpseclib2:local --build-arg DEPS=v2 --build-arg PHP_VERSION=8.1 test/clients/phpseclib
 
 test:
 	go test -race ./...

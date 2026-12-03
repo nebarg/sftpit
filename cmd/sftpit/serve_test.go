@@ -520,9 +520,6 @@ func TestServeShowsWhatClientsDidAsActivity(t *testing.T) {
 		if f, ok := l["fault"].(map[string]any); ok {
 			fmt.Fprint(&line, " fault=", f["name"])
 		}
-		if _, ok := l["repeat"]; ok {
-			line.WriteString(" repeat")
-		}
 		got = append(got, line.String())
 	}
 	want := []string{
@@ -531,7 +528,7 @@ func TestServeShowsWhatClientsDidAsActivity(t *testing.T) {
 		"upload ok path=/outgoing/report.csv bytes=100000",
 		"listing ok path=/outgoing",
 		"download ok path=/outgoing/report.csv bytes=100000",
-		"download ok path=/outgoing/report.csv bytes=100000 repeat",
+		"download ok path=/outgoing/report.csv bytes=100000",
 		"delete fault path=/outgoing/report.csv reason=permission_denied fault=Deletes fail",
 		// The client's own follow-up to a refused delete.
 		"rmdir failed path=/outgoing/report.csv reason=no_such_file",

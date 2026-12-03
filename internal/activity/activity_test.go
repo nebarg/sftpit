@@ -78,9 +78,6 @@ func summary(lines []Line) string {
 		if l.InProgress {
 			b.WriteString(" in_progress")
 		}
-		if l.Repeat != nil {
-			fmt.Fprintf(&b, " repeat=%d", l.Repeat.ID)
-		}
 		b.WriteString("\n")
 		for _, r := range l.Requests {
 			fmt.Fprintf(&b, "  %s %s %s", r.Request, r.Reply, r.Outcome)
@@ -209,23 +206,6 @@ func TestLines(t *testing.T) {
   read ok ok count=2 bytes=65536
 5 download ok path=/out/b.csv in_progress
   open_read ok ok
-`,
-		},
-		{
-			"a file downloaded twice",
-			append(login(),
-				open(1, "/out/a.csv", "read"),
-				transfer("/out/a.csv", events.Totals{Mode: "read", Reads: 1, BytesRead: 10, Closed: "close"}),
-				open(2, "/out/a.csv", "read"),
-				transfer("/out/a.csv", events.Totals{Mode: "read", Reads: 1, BytesRead: 10, Closed: "close"}),
-			),
-			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
-3 download ok path=/out/a.csv bytes=10 took=1s
-  open_read ok ok
-  read ok ok count=1 bytes=10
-5 download ok path=/out/a.csv bytes=10 took=1s repeat=3
-  open_read ok ok
-  read ok ok count=1 bytes=10
 `,
 		},
 		{

@@ -55,8 +55,8 @@ func TestParseEnvAcceptsTheSupportedForms(t *testing.T) {
 }
 
 func TestParseEnvKeepsOnlyWantedVariables(t *testing.T) {
-	data := "APP_NAME=Laravel\n" +
-		"VITE_APP_NAME=\"${APP_NAME}\"\n" +
+	data := "APP_NAME=Example\n" +
+		"PUBLIC_APP_NAME=\"${APP_NAME}\"\n" +
 		"MAIL_FROM_NAME=${APP_NAME}\n" +
 		"GREETING=hello world\n" +
 		"ESCAPED=\"a\\nb\"\n" +

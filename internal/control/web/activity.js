@@ -2,7 +2,7 @@
 // behind it, in plain words. Everything here returns plain strings, which
 // the page sets as text, never as HTML.
 
-import { formatBytes, formatClock, formatDuration } from "./format.js";
+import { formatBytes, formatDuration } from "./format.js";
 
 const reasons = {
   permission_denied: "permission denied",
@@ -114,9 +114,6 @@ function lineNotes(line) {
   }
   if (line.read_only) {
     notes.push(`Refused because ${line.read_only} is read-only.`);
-  }
-  if (line.repeat) {
-    notes.push(`This file was also downloaded at ${formatClock(line.repeat.time)}.`);
   }
   if (line.error) {
     notes.push(`Reason: ${line.error}.`);

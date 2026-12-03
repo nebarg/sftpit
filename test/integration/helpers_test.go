@@ -6,12 +6,10 @@ package integration
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -25,7 +23,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +36,7 @@ import (
 	"github.com/nebarg/sftpit/internal/faults"
 	"github.com/nebarg/sftpit/internal/runs"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
+	"github.com/nebarg/sftpit/internal/sftpwire"
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
@@ -567,162 +565,42 @@ func openSSHCommand(tb testing.TB, sftpPath string, srv *server, work, batch str
 	return cmd
 }
 
-// phpseclib is a major version of phpseclib, whose image make clients
-// builds from test/clients/phpseclib.
-type phpseclib struct {
-	name  string
-	image string
-	// missing reports why the image cannot run, or nil.
-	missing func() error
-}
+// outcome is how a client saw an operation end, which shows what sftpit
+// sent it: a reply, an error status or the end of the connection. How the
+// client words an error is left out, as that is the client's own.
+type outcome string
 
-func newPhpseclib(name, image string) *phpseclib {
-	return &phpseclib{name: name, image: image, missing: sync.OnceValue(func() error {
-		// A Docker daemon that has stopped answering skips the tests rather
-		// than hanging them.
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return exec.CommandContext(ctx, "docker", "image", "inspect", image).Run()
-	})}
-}
-
-var (
-	phpseclib3 = newPhpseclib("phpseclib", "sftpit-phpseclib:local")
-	// phpseclib2 is the version that code from before phpseclib 3, such as
-	// Flysystem 1's SFTP adapter, still runs.
-	phpseclib2 = newPhpseclib("phpseclib2", "sftpit-phpseclib2:local")
-
-	// phpseclibs are the versions that the tests of every client run.
-	phpseclibs = []*phpseclib{phpseclib3, phpseclib2}
+const (
+	completed outcome = "completed"
+	// lost is an operation that failed without an SFTP status, as one
+	// does when its connection ends.
+	lost outcome = "connection lost"
 )
 
-// orSkip skips the test if p cannot run.
-func (p *phpseclib) orSkip(tb testing.TB) {
-	tb.Helper()
-	if testing.Short() {
-		tb.Skip("runs phpseclib")
-	}
-	if err := p.missing(); err != nil {
-		tb.Skipf("the %s client's image %s is missing (%v); run make clients", p.name, p.image, err)
-	}
+// refused is the outcome of an operation that the server answered with
+// status.
+func refused(status sftpwire.StatusCode) outcome {
+	return outcome("refused with " + status.String())
 }
 
-// run runs one of p's scripts against srv with work as its work directory
-// and any further arguments, and returns what it printed. The container
-// shares the host's network, so it reaches srv on loopback, and sees work
-// and the host keys at the same paths.
-func (p *phpseclib) run(tb testing.TB, srv *server, script, work string, args ...string) []line {
-	tb.Helper()
-	p.orSkip(tb)
-	var keys bytes.Buffer
-	for _, key := range hostKeys {
-		keys.Write(ssh.MarshalAuthorizedKey(key.PublicKey()))
+// openSSHOutcome returns the outcome of the command in a batch that the
+// test faults, which must start with "-" so that only a lost connection
+// ends sftp with an error. sftp prints a refusal's status with the message
+// OpenSSH's server sends with it.
+func openSSHOutcome(out []byte, err error) outcome {
+	if err != nil {
+		return lost
 	}
-	keysDir := tb.TempDir()
-	hostKeysFile := filepath.Join(keysDir, "host_keys")
-	writeFile(tb, hostKeysFile, keys.Bytes())
-
-	ctx, cancel := context.WithTimeout(tb.Context(), clientTimeout)
-	defer cancel()
-	name := fmt.Sprintf("sftpit-%s-%d-%d", p.name, os.Getpid(), containers.Add(1))
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"run", "--rm", "--name", name,
-		"--network", "host", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"--volume", work + ":" + work, "--volume", keysDir + ":" + keysDir + ":ro",
-		p.image, script, "127.0.0.1", srv.port, testUser, testPassword, hostKeysFile, work}, args...)...)
-	// Killing docker run would leave the container running.
-	cmd.Cancel = func() error {
-		_ = exec.Command("docker", "rm", "--force", name).Run()
-		return cmd.Process.Kill()
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil || stderr.Len() > 0 {
-		tb.Fatalf("%s %s: %v\nstdout:\n%s\nstderr:\n%s", p.name, script, err, out, stderr.Bytes())
-	}
-	return splitLines(out)
-}
-
-// transfer uploads work/orders.csv to /orders.csv, or downloads it, and
-// fails the test unless that succeeds.
-func (p *phpseclib) transfer(tb testing.TB, srv *server, work string, upload bool) {
-	tb.Helper()
-	op := "get"
-	if upload {
-		op = "put"
-	}
-	transcript := p.run(tb, srv, "transfer.php", work, op)
-	if phpseclibResults(tb, transcript)[op] != true {
-		tb.Fatalf("%s %s failed: %v", p.name, op, transcript)
-	}
-}
-
-// failedUpload uploads work/orders.csv to /orders.csv, which must fail, and
-// returns what p reports.
-func (p *phpseclib) failedUpload(t *testing.T, srv *server, work string) string {
-	t.Helper()
-	transcript := p.run(t, srv, "transfer.php", work, "put")
-	report, failed := phpseclibFailures(t, transcript)["put"]
-	if !failed {
-		t.Errorf("%s put succeeded, want it to fail: %v", p.name, transcript)
-	}
-	return report
-}
-
-// containers numbers the phpseclib client's containers, so that each has a
-// name of its own.
-var containers atomic.Int64
-
-// transcriptEntry is one operation in a transcript: its result, the SFTP
-// error for a false one, and the notices phpseclib 2 raised on the way.
-type transcriptEntry struct {
-	Op      string   `json:"op"`
-	Result  any      `json:"result"`
-	Error   string   `json:"error"`
-	Notices []string `json:"notices"`
-}
-
-func decodeTranscript(tb testing.TB, transcript []line) []transcriptEntry {
-	tb.Helper()
-	var entries []transcriptEntry
-	for _, l := range transcript {
-		var entry transcriptEntry
-		if err := json.Unmarshal([]byte(l), &entry); err != nil {
-			tb.Fatalf("transcript line %q: %v", l, err)
-		}
-		entries = append(entries, entry)
-	}
-	return entries
-}
-
-// phpseclibResults maps each operation in a transcript to its JSON result.
-func phpseclibResults(tb testing.TB, transcript []line) map[string]any {
-	tb.Helper()
-	byOp := make(map[string]any)
-	for _, entry := range decodeTranscript(tb, transcript) {
-		byOp[entry.Op] = entry.Result
-	}
-	return byOp
-}
-
-// phpseclibFailures maps each operation in a transcript that failed to its
-// error: the SFTP error for a false result, or else its notices, or the
-// exception it threw.
-func phpseclibFailures(tb testing.TB, transcript []line) map[string]string {
-	tb.Helper()
-	byOp := make(map[string]string)
-	for _, entry := range decodeTranscript(tb, transcript) {
-		if entry.Result == false {
-			byOp[entry.Op] = cmp.Or(entry.Error, strings.Join(entry.Notices, "; "))
-		} else if thrown, ok := entry.Result.(map[string]any); ok && thrown["exception"] != nil {
-			byOp[entry.Op] = fmt.Sprintf("%v: %v", thrown["exception"], thrown["message"])
+	for _, status := range []sftpwire.StatusCode{sftpwire.StatusNoSuchFile, sftpwire.StatusPermissionDenied, sftpwire.StatusFailure, sftpwire.StatusOpUnsupported} {
+		if strings.Contains(string(out), ": "+status.Message()) {
+			return refused(status)
 		}
 	}
-	return byOp
+	return completed
 }
 
-// uploadCutoff is where partial uploads are cut off. It falls inside a write
-// for both clients, so the write that crosses it is trimmed.
+// uploadCutoff is where partial uploads are cut off. It falls inside a
+// write, so the write that crosses it is trimmed.
 const uploadCutoff = 1<<20 + 1000
 
 // The paths an application uploads to and then publishes at.

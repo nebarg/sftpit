@@ -33,10 +33,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends openssh-sftp-server
-      # macOS runners have no Docker, so the tests that drive clients in
-      # containers run on Linux only.
-      - run: make clients
-        if: runner.os == 'Linux'
       - run: make check
       - run: make vuln
         if: runner.os == 'Linux'

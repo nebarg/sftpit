@@ -144,7 +144,7 @@ faults:
 
 ## Using sftpit from a test
 
-Point your code at sftpit like any SFTP server. In a test, turn a fault on, run the code, check that the fault happened, and check how the code handled it. Then reset sftpit for the next test.
+Point your code at sftpit like any SFTP server. In a test, turn a fault on, run your code, and check that the fault happened. Then reset sftpit for the next test.
 
 ```bash
 curl -X POST -H 'Sftpit-Control: 1' http://127.0.0.1:8122/api/faults -d '{"preset": "deletes_fail"}'
@@ -222,7 +222,6 @@ A fault's ID comes from its name, such as `deletes-fail-1`. A fault without a `n
 - **`kind`:** `connected`, `disconnected`, `connection_failed`, `upload`, `download`, `listing`, `check`, `delete`, `rename`, `mkdir`, `rmdir`, `setstat`, `outage` and others.
 - **`outcome`:** `ok`, `fault` (a fault caused it) or `failed` (it failed for another reason), with the `reason`.
 - **Transfers:** an upload or download is one line, with its `bytes` and `duration_ms`. Its reads or writes are summed into one request. `in_progress` is set while the file is open.
-- **Repeats:** a download of a file the same user downloaded before has `repeat`, pointing at the earlier line.
 - **`last_event`** changes whenever the lines may have changed, so a client polling the route can skip unchanged answers.
 - **`partial`** is set once sftpit has dropped its oldest records, after 10,000.
 
@@ -504,7 +503,6 @@ As on OpenSSH, a standard rename fails when the target exists, and `posix-rename
 - **One account on another server.** When sessions [pass through to another server](#passing-sessions-through-to-another-server), every session logs in to it as the same account, and sftpit must be able to reach it when it starts.
 - **One server for every client.** Faults are shared by every connected client, and so are the files, except the homes of users given on the command line. Tests that run in parallel need an sftpit each, which port `0` and `--ready-file` make easy.
 - **TCP resets vary.** After a reset, what a client reports and how much of a download it keeps varies from run to run, because the operating system may discard data the client had not read yet.
-- **Tested clients:** OpenSSH's `sftp`, phpseclib 2 and 3, Go's pkg/sftp and curl's libssh2. See [what they did under faults](test/clients/README.md).
 
 ## Development
 
@@ -516,11 +514,10 @@ make check
 
 - `make build` writes `bin/sftpit`.
 - `make linux-check` runs `make check` in a Debian container, so the conformance tests run on macOS too.
-- `make clients` builds the client images the integration tests use.
 - `make image` builds the image `sftpit:local`, and `make container-check` runs the compose example with it, along with an sftpit that passes sessions through to an `atmoz/sftp` server.
 - `make vuln` runs govulncheck.
 
-The integration tests in `test/integration` drive real clients against sftpit: OpenSSH's `sftp`, and phpseclib 2 and 3 from container images, skipping a client whose image is missing. The conformance tests in `test/conformance` compare sftpit with OpenSSH's `sftp-server`, and run only on Linux with `openssh-sftp-server` installed.
+The integration tests in `test/integration` run OpenSSH's `sftp` against sftpit, to check that each fault reaches a real client as described. The conformance tests in `test/conformance` compare sftpit with OpenSSH's `sftp-server`, and run only on Linux with `openssh-sftp-server` installed.
 
 The dashboard is plain HTML, CSS and JavaScript in `internal/control/web`, with no build step, embedded in the binary.
 

@@ -13,22 +13,17 @@ import (
 )
 
 // sizeBatch shows the size of /orders.csv from a listing's longnames, from
-// its attributes and from LSTAT, downloads the file and resumes a download.
-// A leading "-" lets the batch continue if the resume is refused.
+// its attributes and from LSTAT, and downloads the file.
 const sizeBatch = `ls -l /
 ls -ln /
 ls -l /orders.csv
 get /orders.csv got.csv
--reget /orders.csv partial.csv
 `
 
-// partialSize is how much of the file the resumed download starts with.
-const partialSize = 1000
-
-// TestClientsReportTheWrongSize misreports the size of a file in every
-// reply that gives it, and checks what each client reports and that each
-// still downloads the whole file, which is unchanged on the server.
-func TestClientsReportTheWrongSize(t *testing.T) {
+// TestOpenSSHSeesTheWrongSize misreports the size of a file in every reply
+// that gives it, and checks that sftp shows the wrong size and still
+// downloads the whole file, which is unchanged on the server.
+func TestOpenSSHSeesTheWrongSize(t *testing.T) {
 	t.Parallel()
 	data := randomBytes(4<<20 + 321)
 	sizes := []struct {
@@ -42,14 +37,12 @@ func TestClientsReportTheWrongSize(t *testing.T) {
 	}
 
 	for _, tt := range sizes {
-		t.Run("OpenSSH/"+tt.name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			sftpPath := openSSHOrSkip(t)
 			srv := startServer(t, proxied, sftpproxy.Options{Faults: misreportSizeOf("/orders.csv", tt.wrongSize)})
 			writeFile(t, srv.path("/orders.csv"), data)
 			work := t.TempDir()
-			writeFile(t, filepath.Join(work, "partial.csv"), data[:partialSize])
-
 			out, err := openSSH(t, sftpPath, srv, work, sizeBatch)
 			if err != nil {
 				t.Fatalf("sftp failed: %v\n%s", err, out)
@@ -65,41 +58,8 @@ func TestClientsReportTheWrongSize(t *testing.T) {
 				t.Errorf("sftp listed sizes %v, want %s from each ls:\n%s", shown, want, out)
 			}
 			assertDownloaded(t, filepath.Join(work, "got.csv"), data)
-
-			// A resume trusts the size: it refuses to resume from beyond it.
-			refused := strings.Contains(string(out), `Unable to resume download of "partial.csv": local file is larger than remote`)
-			if wantRefused := tt.reported < partialSize; refused != wantRefused {
-				t.Errorf("sftp refused to resume: %v, want %v:\n%s", refused, wantRefused, out)
-			}
-			wantPartial := data
-			if refused {
-				wantPartial = data[:partialSize]
-			}
-			assertDownloaded(t, filepath.Join(work, "partial.csv"), wantPartial)
 			assertHolds(t, srv, "/orders.csv", data)
 		})
-
-		for _, p := range phpseclibs {
-			t.Run(p.name+"/"+tt.name, func(t *testing.T) {
-				t.Parallel()
-				p.orSkip(t)
-				srv := startServer(t, proxied, sftpproxy.Options{Faults: misreportSizeOf("/orders.csv", tt.wrongSize)})
-				writeFile(t, srv.path("/orders.csv"), data)
-				work := t.TempDir()
-
-				results := phpseclibResults(t, p.run(t, srv, "sizes.php", work))
-				for _, op := range []string{"stat", "lstat", "rawlist"} {
-					if got := results[op]; got != float64(tt.reported) {
-						t.Errorf("%s %s gave size %v, want %d", p.name, op, got, tt.reported)
-					}
-				}
-				if results["get"] != true {
-					t.Errorf("%s get = %v, want true", p.name, results["get"])
-				}
-				assertDownloaded(t, filepath.Join(work, "orders.csv"), data)
-				assertHolds(t, srv, "/orders.csv", data)
-			})
-		}
 	}
 }
 

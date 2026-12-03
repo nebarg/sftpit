@@ -1,8 +1,11 @@
 package integration
 
 import (
+	"errors"
+	"net"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -10,32 +13,29 @@ import (
 )
 
 // TestOpenSSHOutages takes the server down, closing OpenSSH's connection,
-// at a login and after a request. A reconnect during the outage is refused,
-// and one after it succeeds.
+// at a login and after a request. A connection during the outage is
+// refused, and a session after it succeeds.
 func TestOpenSSHOutages(t *testing.T) {
 	t.Parallel()
 	sftpPath := openSSHOrSkip(t)
 
 	const outage = 1500 * time.Millisecond
 	tests := []struct {
-		name   string
-		fault  config.Fault
-		batch  string
-		output string
+		name  string
+		fault config.Fault
+		batch string
 		// stored is the file the first connection leaves, if any.
 		stored string
 	}{
 		{
-			name:   "at the first login",
-			fault:  config.Fault{Name: "Outage", Steps: []string{"authenticate"}, Do: "down", Seconds: new(outage.Seconds()), First: new(uint64(1))},
-			batch:  "ls\n",
-			output: "Connection closed by 127.0.0.1 port",
+			name:  "at the first login",
+			fault: config.Fault{Name: "Outage", Steps: []string{"authenticate"}, Do: "down", Seconds: new(outage.Seconds()), First: new(uint64(1))},
+			batch: "ls\n",
 		},
 		{
 			name:   "after a rename",
 			fault:  config.Fault{Name: "Outage", Steps: []string{"rename"}, Do: "down", Seconds: new(outage.Seconds()), After: true},
 			batch:  "put orders.csv orders.csv.part\nrename orders.csv.part orders.csv\n",
-			output: "Connection to 127.0.0.1 closed by remote host.",
 			stored: "/orders.csv",
 		},
 	}
@@ -50,11 +50,14 @@ func TestOpenSSHOutages(t *testing.T) {
 
 			out, err := openSSH(t, sftpPath, srv, work, tt.batch)
 			downAt := time.Now()
-			if err == nil || !strings.Contains(string(out), tt.output) {
-				t.Errorf("the first sftp = %v, want %q:\n%s", err, tt.output, out)
+			if err == nil {
+				t.Errorf("the first sftp succeeded, want the outage to end it:\n%s", out)
 			}
-			if out, err := openSSH(t, sftpPath, srv, work, "ls\n"); err == nil || !strings.Contains(string(out), "Connection refused") {
-				t.Errorf("sftp during the outage = %v, want the connection refused:\n%s", err, out)
+			if conn, err := net.Dial("tcp", srv.addr); !errors.Is(err, syscall.ECONNREFUSED) {
+				if err == nil {
+					conn.Close()
+				}
+				t.Errorf("a connection during the outage = %v, want it refused", err)
 			}
 			time.Sleep(time.Until(downAt.Add(outage + 500*time.Millisecond)))
 			if out, err := openSSH(t, sftpPath, srv, work, "ls\n"); err != nil {

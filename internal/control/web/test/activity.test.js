@@ -53,11 +53,6 @@ test("a transfer still going says so", () => {
   assert.equal(d.detail, "");
 });
 
-test("a repeated download says when the file was downloaded before", () => {
-  const d = describeLine(line({ kind: "download", bytes: 10, repeat: { id: 3, time: "2026-11-12T10:42:06Z" } }));
-  assert.match(d.notes[0], /^This file was also downloaded at \d\d:\d\d:06\.$/);
-});
-
 test("connections say who, from where and with which client", () => {
   assert.equal(
     describeLine(line({ kind: "connected", user: "test", remote: "127.0.0.1:50000", client: "SSH-2.0-OpenSSH_10.3" })).detail,

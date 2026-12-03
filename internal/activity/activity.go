@@ -71,10 +71,6 @@ type Line struct {
 	// InProgress is set for a transfer or listing that is still open.
 	InProgress bool `json:"in_progress,omitempty"`
 
-	// Repeat is the earlier download of the same file by the same user, if
-	// there was one.
-	Repeat *Repeat `json:"repeat,omitempty"`
-
 	Requests []Request `json:"requests"`
 }
 
@@ -83,12 +79,6 @@ type Fault struct {
 	ID   string           `json:"id"`
 	Name string           `json:"name"`
 	Type events.FaultType `json:"type,omitempty"`
-}
-
-// Repeat points at an earlier line.
-type Repeat struct {
-	ID   uint64    `json:"id"`
-	Time time.Time `json:"time"`
 }
 
 // Request is a request behind a line, or the reads or writes of a
@@ -117,12 +107,11 @@ type Request struct {
 // without one is named by its ID.
 func Lines(evs []events.Event, names map[string]string) []Line {
 	b := &builder{
-		names:     names,
-		conns:     make(map[uint64]*conn),
-		open:      make(map[openKey]*Line),
-		closing:   make(map[openKey]*Line),
-		pending:   make(map[requestKey]events.Event),
-		downloads: make(map[string]*Line),
+		names:   names,
+		conns:   make(map[uint64]*conn),
+		open:    make(map[openKey]*Line),
+		closing: make(map[openKey]*Line),
+		pending: make(map[requestKey]events.Event),
 	}
 	for _, e := range evs {
 		b.add(e)
@@ -147,8 +136,7 @@ type builder struct {
 	open    map[openKey]*Line
 	closing map[openKey]*Line
 	// pending are faults on requests whose replies have not been sent.
-	pending   map[requestKey]events.Event
-	downloads map[string]*Line
+	pending map[requestKey]events.Event
 }
 
 // conn is what is known of a connection.
@@ -408,14 +396,6 @@ func (b *builder) transfer(e events.Event) {
 	}
 	if t.Closed == events.ClosedBySession && l.Outcome == OK {
 		l.Outcome, l.Reason = Failed, ConnectionClosed
-	}
-	if l.Kind == "download" {
-		who := l.User + "\x00" + l.Path
-		if first, ok := b.downloads[who]; ok {
-			l.Repeat = &Repeat{ID: first.ID, Time: first.Time}
-		} else {
-			b.downloads[who] = l
-		}
 	}
 }
 

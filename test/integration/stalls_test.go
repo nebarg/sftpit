@@ -18,15 +18,14 @@ func TestOpenSSHUntilAStallIsReleased(t *testing.T) {
 		name string
 		do   string
 		hold time.Duration
-		// output is what sftp reports, which it does with success only for
-		// a stall.
-		output string
-		ok     bool
+		// listed reports that the listing completes once released, as it
+		// does only for a stall.
+		listed bool
 	}{
 		// The SSH layer keeps answering keepalives, so only an operation
 		// timeout could end a stall.
-		{"stall", "hold", 4 * time.Second, "orders.csv", true},
-		{"freeze", "freeze", 500 * time.Millisecond, "Connection to 127.0.0.1 closed by remote host.", false},
+		{"stall", "hold", 4 * time.Second, true},
+		{"freeze", "freeze", 500 * time.Millisecond, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,8 +50,8 @@ func TestOpenSSHUntilAStallIsReleased(t *testing.T) {
 			ended := time.Now()
 			srv.waitForSessions()
 			at := <-released
-			if (err == nil) != tt.ok || !strings.Contains(string(out), tt.output) {
-				t.Errorf("sftp = %v with output\n%s\nwant success %v and %q", err, out, tt.ok, tt.output)
+			if listed := err == nil && strings.Contains(string(out), "orders.csv"); listed != tt.listed {
+				t.Errorf("sftp = %v with output\n%s\nwant the listing completed: %v", err, out, tt.listed)
 			}
 			if !strings.Contains(logs.text(), `msg="fault released"`) {
 				t.Errorf("logs lack the release:\n%s", logs.text())

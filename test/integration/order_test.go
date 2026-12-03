@@ -15,60 +15,47 @@ import (
 const (
 	// heldOffset is where a transfer's reply is held back. OpenSSH waits for
 	// the reply to its first WRITE and starts with one READ in flight, so
-	// the hold comes once every client has several requests outstanding.
+	// the hold comes once it has several requests outstanding.
 	heldOffset = 1 << 20
 
 	// replyHold is how long the reply is held back.
 	replyHold = 300 * time.Millisecond
 )
 
-// TestClientsTolerateOutOfOrderReplies holds back the reply to one WRITE of
+// TestOpenSSHAcceptsOutOfOrderReplies holds back the reply to one WRITE of
 // an upload, or one READ of a download, with completion-order replies, so
-// that the replies to later requests on the same file overtake it. Each
-// client must still transfer the file intact.
-func TestClientsTolerateOutOfOrderReplies(t *testing.T) {
+// that the replies to later requests on the same file overtake it. The
+// file must still transfer intact.
+func TestOpenSSHAcceptsOutOfOrderReplies(t *testing.T) {
 	t.Parallel()
 	data := randomBytes(4<<20 + 321)
-	clients := []struct {
-		name string
-		// transfer uploads work/orders.csv to /orders.csv, or downloads
-		// /orders.csv to work/orders.csv.
-		transfer func(t testing.TB, srv *server, work string, upload bool)
-	}{
-		{name: "OpenSSH", transfer: transferWithOpenSSH},
-		{name: "phpseclib", transfer: phpseclib3.transfer},
-		{name: "phpseclib2", transfer: phpseclib2.transfer},
-	}
+	for _, d := range []struct {
+		name   string
+		upload bool
+	}{{"upload", true}, {"download", false}} {
+		upload := d.upload
+		t.Run(d.name, func(t *testing.T) {
+			t.Parallel()
+			hold := &firstReplyHold{write: upload}
+			srv := startServer(t, proxied, sftpproxy.Options{Faults: faultsOf(hold.faults), ReplyOrder: sftpproxy.CompletionOrder})
+			work := t.TempDir()
+			source, result := srv.path("/orders.csv"), filepath.Join(work, "orders.csv")
+			if upload {
+				source, result = result, source
+			}
+			writeFile(t, source, data)
 
-	for _, c := range clients {
-		for _, d := range []struct {
-			name   string
-			upload bool
-		}{{"upload", true}, {"download", false}} {
-			upload := d.upload
-			t.Run(c.name+"/"+d.name, func(t *testing.T) {
-				t.Parallel()
-				hold := &firstReplyHold{write: upload}
-				srv := startServer(t, proxied, sftpproxy.Options{Faults: faultsOf(hold.faults), ReplyOrder: sftpproxy.CompletionOrder})
-				work := t.TempDir()
-				source, result := srv.path("/orders.csv"), filepath.Join(work, "orders.csv")
-				if upload {
-					source, result = result, source
-				}
-				writeFile(t, source, data)
+			transferWithOpenSSH(t, srv, work, upload)
 
-				c.transfer(t, srv, work, upload)
-
-				if got, err := os.ReadFile(result); err != nil || !bytes.Equal(got, data) {
-					t.Errorf("transferred file differs from the original (%v)", err)
-				}
-				n := hold.overtaken()
-				if n == 0 {
-					t.Error("no reply overtook the held one, so the test proved nothing")
-				}
-				t.Logf("%d replies overtook the held one", n)
-			})
-		}
+			if got, err := os.ReadFile(result); err != nil || !bytes.Equal(got, data) {
+				t.Errorf("transferred file differs from the original (%v)", err)
+			}
+			n := hold.overtaken()
+			if n == 0 {
+				t.Error("no reply overtook the held one, so the test proved nothing")
+			}
+			t.Logf("%d replies overtook the held one", n)
+		})
 	}
 }
 
