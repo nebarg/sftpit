@@ -49,7 +49,10 @@ func (e *limitError) Unwrap() error { return ErrLimit }
 // usage keeps the files under a root, and the handles open on them, within
 // their Limits. Every change to the tree is made under its lock, and the
 // entries it touches are measured before and after, so the counts stay exact
-// however many sessions make changes at once.
+// however many sessions make changes at once. Files changed outside the
+// backend, such as uploads that another program collects from a host's
+// directory, are counted again before a change is refused and when the
+// counts are reported.
 type usage struct {
 	root   *os.Root
 	limits Limits
@@ -63,22 +66,60 @@ type usage struct {
 
 // newUsage counts what is already under root.
 func newUsage(root *os.Root, limits Limits, logger *slog.Logger) (*usage, error) {
-	u := &usage{root: root, limits: limits, logger: logger}
+	used, err := count(root)
+	if err != nil {
+		return nil, err
+	}
+	return &usage{root: root, limits: limits, logger: logger, used: used}, nil
+}
+
+// count counts everything under root, not counting the root.
+func count(root *os.Root) (entry, error) {
+	var used entry
 	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || name == "." {
+		if name == "." || err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		info, err := d.Info()
+		var info fs.FileInfo
+		if err == nil {
+			info, err = d.Info()
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			// Removed from outside the backend since its directory was
+			// listed.
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		u.used = u.used.plus(entryOf(info))
+		used = used.plus(entryOf(info))
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("backend: count files: %w", err)
+		return entry{}, fmt.Errorf("backend: count files: %w", err)
 	}
-	return u, nil
+	return used, nil
+}
+
+// recount counts the files again, for the changes made outside the backend,
+// keeping the counts it had if it cannot. The caller holds the lock.
+func (u *usage) recount() {
+	used, err := count(u.root)
+	if err != nil {
+		u.logger.Warn("could not count the files again", "err", err)
+		return
+	}
+	u.used = used
+}
+
+// recheck returns the limit that check finds, if it still finds one once
+// the files have been counted again. The caller holds the lock.
+func (u *usage) recheck(check func() *limitError) *limitError {
+	if check() == nil {
+		return nil
+	}
+	u.recount()
+	return check()
 }
 
 // entry is what part of the tree counts for: the logical sizes of its
@@ -136,10 +177,12 @@ func (u *usage) limitOnCreate(name string) *limitError {
 	if _, err := u.root.Lstat(rootName(name)); err == nil {
 		return nil
 	}
-	if u.used.files >= u.limits.MaxFiles {
-		return &limitError{"max_files", u.limits.MaxFiles}
-	}
-	return nil
+	return u.recheck(func() *limitError {
+		if u.used.files >= u.limits.MaxFiles {
+			return &limitError{"max_files", u.limits.MaxFiles}
+		}
+		return nil
+	})
 }
 
 // limitOnGrowth returns the limit that taking a file from size to newSize
@@ -150,10 +193,13 @@ func (u *usage) limitOnGrowth(size, newSize int64) *limitError {
 		return nil
 	case newSize > u.limits.MaxFileBytes:
 		return &limitError{"max_file_bytes", u.limits.MaxFileBytes}
-	case u.used.bytes+newSize-size > u.limits.MaxTotalBytes:
-		return &limitError{"max_total_bytes", u.limits.MaxTotalBytes}
 	}
-	return nil
+	return u.recheck(func() *limitError {
+		if u.used.bytes+newSize-size > u.limits.MaxTotalBytes {
+			return &limitError{"max_total_bytes", u.limits.MaxTotalBytes}
+		}
+		return nil
+	})
 }
 
 // writeEnd returns the offset just past n bytes written at off, or the
@@ -199,6 +245,7 @@ const blockSize = 4096
 func (u *usage) statVFS() *sftp.StatVFS {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.recount()
 	freeBlocks := uint64(max(0, u.limits.MaxTotalBytes-u.used.bytes) / blockSize)
 	freeFiles := uint64(max(0, u.limits.MaxFiles-u.used.files))
 	return &sftp.StatVFS{

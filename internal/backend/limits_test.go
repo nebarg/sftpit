@@ -412,3 +412,25 @@ func TestWritesToARemovedFileDoNotCount(t *testing.T) {
 		t.Errorf("a write of max_total_bytes once the removed file closed: %v", err)
 	}
 }
+
+func TestLimitsCountChangesMadeOutsideTheBackend(t *testing.T) {
+	limits := backend.Limits{MaxFileBytes: 10, MaxTotalBytes: 10, MaxFiles: 2, MaxOpenFiles: 2}
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"in/": ""})
+	e := newBackendIn(t, dir, backend.Options{Limits: limits})
+	c := newClient(t, e, "/")
+
+	// Another program collects each upload from the host's folder.
+	for _, name := range []string{"/in/a.csv", "/in/b.csv", "/in/c.csv"} {
+		if err := writeAt(c, name, "0123456789", 0, os.O_CREATE); err != nil {
+			t.Fatalf("upload %s after the last was collected: %v", name, err)
+		}
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got, err := statVFS(c, "/"); err != nil || got.Ffree != 1 {
+		t.Errorf("StatVFS = %+v, %v; want one file free, as the uploads were collected", got, err)
+	}
+}

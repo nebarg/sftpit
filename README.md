@@ -404,7 +404,7 @@ scenarios:
 
 - Relative paths are resolved from the configuration file's folder. Flags override the file. Unknown fields are errors.
 - **Users:** without `users`, and with no [users on the command line](#running-sftpit), sftpit accepts `test` with the password `test`. Passwords are never written in the file: `password_env` names an environment variable, read from the environment or from the env files that `env_file` and `--env-file` name. sftpit offers key login only if some user has keys, and password login only if some user has a password.
-- **Limits:** a request that would exceed a limit changes nothing and fails with "failure", as a write to a full disk does.
+- **Limits:** a request that would exceed a limit changes nothing and fails with "failure", as a write to a full disk does. sftpit counts the files again before it refuses a request, so files that another program removes from a folder of yours, such as uploads it collects, stop counting.
 - **Read-only paths:** clients can list and download there, but every change is refused with "permission denied", whatever faults are on. That includes a change made through another name for the same folder, such as the name in another case where the file system ignores case, or through a symlink put in the files by hand.
 - **Scenarios:** `scenarios:` defines [scenarios](#scenarios) by name, each with a `description` and `faults`.
 - `sftpit config validate --config FILE` checks a file without starting a server, and `sftpit config explain --config FILE` prints it with every default filled in.

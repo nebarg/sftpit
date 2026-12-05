@@ -13,7 +13,9 @@
 // The files stay within the backend's Limits. A request that would take them
 // past one is refused with SSH_FX_FAILURE, as OpenSSH's sftp-server refuses
 // a write to a full disk, and statvfs@openssh.com reports the limits as the
-// size of the filesystem.
+// size of the filesystem. The files are counted again before a request is
+// refused, and for statvfs@openssh.com, so that changes made outside the
+// backend count.
 package backend
 
 import (
