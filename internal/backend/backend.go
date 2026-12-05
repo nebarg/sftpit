@@ -6,9 +6,9 @@
 // refuses an existing target while posix-rename replaces it, appends ignore
 // the client's offset, and errors map to the same statuses and messages.
 // Links are unsupported, and ownership cannot be changed, though a session
-// can give what it creates to an Owner. A request on an
-// open handle other than a READ or WRITE acts on the path the handle was
-// opened at, so it does not follow a file renamed while the handle is open.
+// can give what it creates to an Owner. READ, WRITE, FSTAT and FSETSTAT act
+// on the file their handle opened, which may have been renamed since. A
+// READDIR lists the directory at the path its handle was opened at.
 //
 // The files stay within the backend's Limits. A request that would take them
 // past one is refused with SSH_FX_FAILURE, as OpenSSH's sftp-server refuses
@@ -85,24 +85,40 @@ func New(root *os.Root, opts Options) (*Embedded, error) {
 // session sees that directory as its "/" and reaches nothing outside it, and
 // home is a path in that view. As OpenSSH requires of the directory it
 // confines a user to, the session cannot change that directory itself: add,
-// remove or rename its entries, or change its attributes. If owner is not nil, the session gives what
-// it creates to owner. It returns nil when the session ends normally, and an
-// error at once if confined is missing.
+// remove or rename its entries, or change its attributes. If owner is not
+// nil, the session gives what it creates to owner. It returns nil when the
+// session ends normally, and an error at once if confined is missing.
 //
 // Requests are processed one at a time, in the order they arrive, as in
 // OpenSSH's sftp-server. pkg/sftp alone would run reads and writes on several
 // workers, so appends could land out of order and a write could race a later
 // request on the same file.
 func (e *Embedded) Serve(rw io.ReadWriter, home, confined string, owner *Owner) error {
-	root := e.root
-	if confined != "" {
-		sub, err := e.root.OpenRoot(rootName(confined))
-		if err != nil {
-			return fmt.Errorf("backend: open the directory %s: %w", confined, err)
-		}
-		defer sub.Close()
-		root = sub
+	root, release, err := e.sessionRoot(confined)
+	if err != nil {
+		return err
 	}
+	defer release()
+	return e.serve(rw, home, confined, root, owner)
+}
+
+// sessionRoot returns the root of a session confined to the directory
+// confined, or of one that reaches every file if confined is "", and the
+// function that releases it.
+func (e *Embedded) sessionRoot(confined string) (*os.Root, func(), error) {
+	if confined == "" {
+		return e.root, func() {}, nil
+	}
+	sub, err := e.root.OpenRoot(rootName(confined))
+	if err != nil {
+		return nil, nil, fmt.Errorf("backend: open the directory %s: %w", confined, err)
+	}
+	return sub, func() { sub.Close() }, nil
+}
+
+// serve serves a session as Serve describes, in root, which is the
+// directory confined.
+func (e *Embedded) serve(rw io.ReadWriter, home, confined string, root *os.Root, owner *Owner) error {
 	h := &handler{root: root, usage: e.usage, base: path.Join("/", confined), owner: owner, lockedHome: confined != ""}
 	conn, serverEnd := net.Pipe()
 	srv := sftp.NewRequestServer(serverEnd,
@@ -133,15 +149,21 @@ func isEndOfStream(err error) bool {
 // Open starts a session over an in-process pipe and returns the client's end
 // of it, for a session as Serve describes. Closing that end ends the session
 // and waits for the backend to finish with it, returning any error the
-// session ended with.
+// session ended with. The end it returns also resolves paths as the
+// session's files do, with the methods of sftpproxy.Resolver.
 func (e *Embedded) Open(home, confined string, owner *Owner) io.ReadWriteCloser {
 	client, server := net.Pipe()
 	done := make(chan error, 1)
+	root, release, err := e.sessionRoot(confined)
 	go func() {
-		done <- e.Serve(server, home, confined, owner)
+		if err == nil {
+			err = e.serve(server, home, confined, root, owner)
+			release()
+		}
+		done <- err
 		server.Close()
 	}()
-	return &session{Conn: client, close: sync.OnceValue(func() error {
+	return &session{Conn: client, paths: resolver{root}, close: sync.OnceValue(func() error {
 		client.Close()
 		return <-done
 	})}
@@ -182,7 +204,22 @@ func (e *Embedded) mkdir(dir string) error {
 
 type session struct {
 	net.Conn
+	paths resolver
 	close func() error
 }
 
 func (s *session) Close() error { return s.close() }
+
+// Within reports whether the entry at the clean absolute path name, followed
+// if it is a symlink only when follow is set, is the directory dir or is
+// beneath it, as the session's files resolve them.
+func (s *session) Within(name string, follow bool, dir string) bool {
+	return s.paths.root != nil && s.paths.within(name, follow, dir)
+}
+
+// Holds reports whether the directory dir is beneath the entry at the clean
+// absolute path name, which is not followed if it is a symlink, or is that
+// entry, as the session's files resolve them.
+func (s *session) Holds(name, dir string) bool {
+	return s.paths.root != nil && s.paths.holds(name, dir)
+}

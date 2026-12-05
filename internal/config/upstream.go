@@ -146,6 +146,11 @@ func checkWithUpstream(cfg *Config, f fileConfig) error {
 		return errors.New("files_dir " + withUpstream)
 	case f.Storage.MaxFileBytes != nil || f.Storage.MaxTotalBytes != nil || f.Storage.MaxFiles != nil || f.Storage.MaxOpenFiles != nil:
 		return errors.New("storage limits " + withUpstream)
+	case len(f.Policy.ReadOnly) > 0:
+		// sftpit could only compare the names clients send, while the
+		// upstream server may give other names, or symlinks, to the same
+		// files.
+		return errors.New("policy.read_only " + withUpstream)
 	}
 	for i, u := range f.Users {
 		if u.Home != "" {

@@ -107,6 +107,53 @@ policy:
 	}
 }
 
+func TestServeKeepsReadOnlyPathsFromChangeUnderOtherNames(t *testing.T) {
+	dir := t.TempDir()
+	files := filepath.Join(dir, "files")
+	testutil.WriteFile(t, filepath.Join(files, "reference", "rates.csv"), "rates")
+	testutil.WriteFile(t, filepath.Join(files, "out", "kept.txt"), "kept")
+	if err := os.Symlink("../reference", filepath.Join(files, "out", "to-ref")); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), `schema_version: 1
+policy:
+  read_only:
+    - path_prefix: "/reference"
+`)
+	_, err := os.Stat(filepath.Join(files, "REFERENCE"))
+	ignoresCase := err == nil
+
+	s := startServe(t, "--config", config, "--files-dir", files)
+	c := s.dial(t, "test", "test")
+	refused := map[string]error{
+		"a create through a symlink": func() error { _, err := c.Create("/out/to-ref/new.txt"); return err }(),
+		"a remove through a symlink": c.Remove("/out/to-ref/rates.csv"),
+		"a rename through a symlink": c.Rename("/out/kept.txt", "/out/to-ref/kept.txt"),
+	}
+	if ignoresCase {
+		refused["a create in another case"] = func() error { _, err := c.Create("/Reference/new.txt"); return err }()
+		refused["a rename of the folder in another case"] = c.Rename("/REFERENCE", "/moved")
+	}
+	for name, err := range refused {
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s returned %v, want permission denied", name, err)
+		}
+	}
+	if err := c.Remove("/out/to-ref"); err != nil {
+		t.Errorf("removing the symlink itself: %v", err)
+	}
+	got, err := os.ReadDir(filepath.Join(files, "reference"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name() != "rates.csv" {
+		t.Errorf("the read-only folder holds %v, want only rates.csv", got)
+	}
+	if kept, err := os.ReadFile(filepath.Join(files, "out", "kept.txt")); err != nil || string(kept) != "kept" {
+		t.Errorf("out/kept.txt holds %q, %v; want it left as it was", kept, err)
+	}
+}
+
 func TestServeUsesConfiguredUsersAndHostKeys(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "sftpit.yaml")

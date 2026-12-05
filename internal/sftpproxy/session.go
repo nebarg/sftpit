@@ -59,7 +59,9 @@ type Options struct {
 	// answered SSH_FX_PERMISSION_DENIED before Faults sees it: an OPEN that
 	// can write, create or truncate, a SETSTAT, FSETSTAT, REMOVE, MKDIR or
 	// RMDIR, or a rename either of whose paths is one of them, beneath one
-	// or above one, since moving a directory above one moves it too.
+	// or above one, since moving a directory above one moves it too. Paths
+	// are compared by name, and also as the backend resolves them if its
+	// session implements Resolver.
 	ReadOnly []string
 
 	// Faults chooses the fault, if any, for each request the proxy would
@@ -164,6 +166,9 @@ func Serve(ctx context.Context, client, backend io.ReadWriteCloser, opts Options
 	if s.logger == nil {
 		s.logger = slog.Default()
 	}
+	if r, ok := backend.(Resolver); ok {
+		s.resolver = r
+	}
 	if s.order == CompletionOrder {
 		s.completion = completionState{
 			inFlight: make(chan struct{}, maxQueuedReplies),
@@ -208,6 +213,7 @@ type session struct {
 	backend   io.ReadWriteCloser
 	backendIn *bufio.Reader
 	readOnly  []string
+	resolver  Resolver
 	faults    func(Request) Fault
 	conn      Conn
 	listener  Listener

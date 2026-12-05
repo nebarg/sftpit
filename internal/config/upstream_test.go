@@ -121,6 +121,7 @@ func TestUpstreamRefusesSettingsForFilesOfSftpitsOwn(t *testing.T) {
 		{name: "seed", file: "storage: {seed_dir: seed}", want: "seed_dir can't be used with upstream"},
 		{name: "files", opts: Options{FilesDir: filepath.Join(dir, "files")}, want: "files_dir can't be used with upstream"},
 		{name: "limits", file: "storage: {max_files: 5}", want: "storage limits can't be used with upstream"},
+		{name: "read-only", file: "policy: {read_only: [{path_prefix: /reference}]}", want: "policy.read_only can't be used with upstream"},
 		{name: "home", file: "users: [{name: test, password_env: P, home: /test}]", want: "home can't be used with upstream"},
 		{name: "folders", opts: Options{Users: []string{"foo:pass:::upload"}}, want: "folders can't be used with upstream"},
 		{name: "mounted folders", opts: Options{Users: []string{"foo:pass"}, MountedHomeDir: homes, MountTable: table}, want: "mounted in " + homes + " can't be used with upstream"},
