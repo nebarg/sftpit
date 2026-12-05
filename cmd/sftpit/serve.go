@@ -174,14 +174,6 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	opts.Users = flags.Args()
-	if opts.Profile == config.Container {
-		opts.UsersFile = containerUsersFile
-		opts.LegacyUsersFile = containerLegacyUsersFile
-		opts.MountedHostKeyDir = containerHostKeyDir
-		opts.MountedHomeDir = containerHomeDir
-		opts.MountTable = containerMountTable
-		opts.UID = os.Geteuid()
-	}
 	if readyPath != "" {
 		if err := prepareReadyFile(readyPath); err != nil {
 			fmt.Fprintf(stderr, "sftpit serve: --ready-file: %v\n", err)
@@ -189,7 +181,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	opts.UserHostKeyDir = userHostKeyDir(opts.Profile, userConfigDir, "serve", stderr)
+	setProfileInputs(&opts, "serve", stderr)
 	cfg, err := config.Load(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sftpit serve: %v\n", err)
@@ -544,6 +536,24 @@ var logLevels = []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, sl
 // userConfigDir is os.UserConfigDir, which tests replace so that they never
 // touch the user's own host keys.
 var userConfigDir = os.UserConfigDir
+
+// setProfileInputs sets in opts what the profile reads from where sftpit
+// runs rather than from the command line: in the container profile, the
+// users, homes, keys and mounts the atmoz/sftp image reads, and in the
+// others, the user's host key directory. It warns on stderr as
+// userHostKeyDir does.
+func setProfileInputs(opts *config.Options, command string, stderr io.Writer) {
+	opts.UserHostKeyDir = userHostKeyDir(opts.Profile, userConfigDir, command, stderr)
+	if opts.Profile != config.Container {
+		return
+	}
+	opts.UsersFile = containerUsersFile
+	opts.LegacyUsersFile = containerLegacyUsersFile
+	opts.MountedHostKeyDir = containerHostKeyDir
+	opts.MountedHomeDir = containerHomeDir
+	opts.MountTable = containerMountTable
+	opts.UID = os.Geteuid()
+}
 
 // userHostKeyDir returns the directory for host keys that no configuration
 // places: one per user, since OpenSSH's known_hosts trusts a key for an

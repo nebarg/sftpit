@@ -157,3 +157,22 @@ func TestConfigRejectsBadCommandLines(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigReadsWhatTheContainerHasMounted(t *testing.T) {
+	homes := t.TempDir()
+	withMountedHomeDir(t, homes)
+	writeUserKey(t, homes, "foo", "id_ed25519.pub")
+	t.Setenv("SFTP_USERS", "foo::1001")
+	config := testutil.WriteFile(t, filepath.Join(t.TempDir(), "sftpit.yaml"), "schema_version: 1\n")
+
+	code, stdout, stderr := runConfig(t, "validate", "--profile", "container", "--config", config)
+	if code != exitOK || !strings.Contains(stdout, "is valid: 1 user and 0 scenarios") {
+		t.Errorf("validate = %d with stdout %q and stderr %q, want foo valid by the key mounted for them", code, stdout, stderr)
+	}
+	if want := "warning: not running as root"; (os.Geteuid() != 0) != strings.Contains(stderr, want) {
+		t.Errorf("stderr %q: a warning %q should appear exactly when not running as root", stderr, want)
+	}
+	if code, _, stderr := runConfig(t, "explain", "--profile", "container", "--config", config); code != exitOK {
+		t.Errorf("explain = %d with stderr %q, want foo valid by the key mounted for them", code, stderr)
+	}
+}
