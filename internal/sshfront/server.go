@@ -197,7 +197,7 @@ func New(cfg Config) (*Server, error) {
 		s.sshConfig.PublicKeyCallback = s.checkPublicKey
 	}
 	if cfg.LegacyAlgorithms {
-		s.sshConfig.Config = withLegacyAlgorithms()
+		s.sshConfig.Config = WithLegacyAlgorithms()
 	}
 	for _, key := range cfg.HostKeys {
 		s.sshConfig.AddHostKey(key)
@@ -205,9 +205,10 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// withLegacyAlgorithms returns the key exchanges, ciphers and MACs offered
-// by default, followed by the insecure ones the default leaves out.
-func withLegacyAlgorithms() ssh.Config {
+// WithLegacyAlgorithms returns the key exchanges, ciphers and MACs that
+// golang.org/x/crypto/ssh offers by default, followed by the insecure ones
+// the default leaves out.
+func WithLegacyAlgorithms() ssh.Config {
 	var offered ssh.Config
 	offered.SetDefaults()
 	insecure := ssh.InsecureAlgorithms()

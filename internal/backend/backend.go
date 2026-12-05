@@ -83,7 +83,9 @@ func New(root *os.Root, opts Options) (*Embedded, error) {
 // Serve serves one SFTP session on rw until the client ends it or rw fails,
 // resolving relative paths against home. If confined is not empty, the
 // session sees that directory as its "/" and reaches nothing outside it, and
-// home is a path in that view. If owner is not nil, the session gives what
+// home is a path in that view. As OpenSSH requires of the directory it
+// confines a user to, the session cannot change that directory itself: add,
+// remove or rename its entries, or change its attributes. If owner is not nil, the session gives what
 // it creates to owner. It returns nil when the session ends normally, and an
 // error at once if confined is missing.
 //
@@ -101,7 +103,7 @@ func (e *Embedded) Serve(rw io.ReadWriter, home, confined string, owner *Owner) 
 		defer sub.Close()
 		root = sub
 	}
-	h := &handler{root: root, usage: e.usage, base: path.Join("/", confined), owner: owner}
+	h := &handler{root: root, usage: e.usage, base: path.Join("/", confined), owner: owner, lockedHome: confined != ""}
 	conn, serverEnd := net.Pipe()
 	srv := sftp.NewRequestServer(serverEnd,
 		sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h},

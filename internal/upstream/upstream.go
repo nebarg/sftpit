@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
 // timeout bounds connecting, logging in and starting SFTP.
@@ -47,6 +49,11 @@ type Config struct {
 	// OwnHostKeys are sftpit's own host keys. A server that offers one of
 	// them is sftpit itself, and is refused.
 	OwnHostKeys []ssh.PublicKey
+
+	// LegacyAlgorithms adds the key exchanges, ciphers and MACs that
+	// golang.org/x/crypto/ssh marks as insecure to those offered, after
+	// the others, for servers too old to negotiate anything else.
+	LegacyAlgorithms bool
 }
 
 // Upstream is a server that Connect has checked: it offers a trusted host
@@ -151,6 +158,9 @@ func (u *Upstream) open(ctx context.Context, algorithms []string) (io.ReadWriteC
 			return rejected
 		},
 		HostKeyAlgorithms: algorithms,
+	}
+	if u.cfg.LegacyAlgorithms {
+		cfg.Config = sshfront.WithLegacyAlgorithms()
 	}
 	sshConn, channels, requests, err := ssh.NewClientConn(conn, u.cfg.Address, cfg)
 	var channel io.ReadWriteCloser

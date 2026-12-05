@@ -441,8 +441,13 @@ func TestLoadKeepsTheFilesTemporaryWhenOnlyKeysAreMounted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.FilesDir != "" || cfg.Owners != nil || cfg.Users[0].Root != "/home/foo" || cfg.Folders[0].Owner != nil {
-		t.Errorf("FilesDir = %q, Owners = %v, Root = %q, Folders = %+v; want the homes in temporary files", cfg.FilesDir, cfg.Owners, cfg.Users[0].Root, cfg.Folders)
+	if cfg.FilesDir != "" || cfg.Users[0].Root != "/home/foo" {
+		t.Errorf("FilesDir = %q, Root = %q; want the homes in temporary files", cfg.FilesDir, cfg.Users[0].Root)
+	}
+	// As root, sftpit gives the user what they create, wherever the files are.
+	want := backend.Owner{UID: 1000, GID: 100}
+	if cfg.Owners["foo"] != want || cfg.Folders[0].Owner == nil || *cfg.Folders[0].Owner != want {
+		t.Errorf("Owners = %v, Folders = %+v; want foo's files and folders given to %+v", cfg.Owners, cfg.Folders, want)
 	}
 }
 
@@ -454,8 +459,11 @@ func TestLoadServesTheFilesDirectoryRatherThanMountedHomes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.FilesDir != files || cfg.Owners != nil || cfg.Users[0].Root != "/home/foo" {
-		t.Errorf("FilesDir = %q, Owners = %v, Root = %q; want %s with the homes in /home and no owners", cfg.FilesDir, cfg.Owners, cfg.Users[0].Root, files)
+	if cfg.FilesDir != files || cfg.Users[0].Root != "/home/foo" {
+		t.Errorf("FilesDir = %q, Root = %q; want %s with the homes in /home", cfg.FilesDir, cfg.Users[0].Root, files)
+	}
+	if want := (backend.Owner{UID: 1001, GID: 100}); cfg.Owners["foo"] != want {
+		t.Errorf("Owners = %v, want foo's files given to %+v", cfg.Owners, want)
 	}
 }
 
@@ -534,7 +542,25 @@ func TestLoadWarnsThatOnlyRootGivesFilesToTheListedUsers(t *testing.T) {
 	if cfg.Owners != nil || cfg.Folders[0].Owner != nil {
 		t.Errorf("Owners = %v, Folders = %+v; want no owners", cfg.Owners, cfg.Folders)
 	}
-	if want := []string{"not running as root, so what clients create in " + homes + " belongs to uid 501, not to each user's uid"}; !reflect.DeepEqual(cfg.Warnings, want) {
+	if want := []string{"not running as root, so what clients create belongs to uid 501, not to each user's uid"}; !reflect.DeepEqual(cfg.Warnings, want) {
 		t.Errorf("Warnings = %q, want %q", cfg.Warnings, want)
+	}
+
+	cfg, err = Load(Options{Users: []string{"foo:pass:1001:100:upload"}, MountedHomeDir: t.TempDir(), UID: 501, LookupEnv: noEnv})
+	if err != nil {
+		t.Fatalf("Load with temporary files: %v", err)
+	}
+	if cfg.Owners != nil || len(cfg.Warnings) != 1 {
+		t.Errorf("with temporary files, Owners = %v and Warnings = %q; want no owners and the warning", cfg.Owners, cfg.Warnings)
+	}
+}
+
+func TestLoadGivesNoOwnersOutsideAContainer(t *testing.T) {
+	cfg, err := Load(Options{Users: []string{"foo:pass:1001:100:upload"}, LookupEnv: noEnv})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Owners != nil || cfg.Folders[0].Owner != nil || len(cfg.Warnings) != 0 {
+		t.Errorf("Owners = %v, Folders = %+v, Warnings = %q; want neither owners nor warnings", cfg.Owners, cfg.Folders, cfg.Warnings)
 	}
 }

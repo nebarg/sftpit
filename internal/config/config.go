@@ -231,7 +231,8 @@ type Options struct {
 	MountTable string
 
 	// UID is the user ID sftpit runs as. Only as root, 0, can it give what
-	// each user creates in a served MountedHomeDir to their uid and gid.
+	// each listed user creates to their uid and gid, which it does when
+	// MountedHomeDir is set.
 	UID int
 }
 
@@ -430,10 +431,11 @@ func read(opts Options) (*reading, error) {
 	}
 	listed, repeats := withoutRepeats(cfg.Users, listed)
 	cfg.Warnings = append(cfg.Warnings, repeats...)
-	homes, err := serveMountedHomes(cfg, opts, listed)
+	homes, err := serveMountedHomes(cfg, opts)
 	if err != nil {
 		return nil, err
 	}
+	ownListedFiles(cfg, opts, listed)
 	if err := withListed(cfg, listed, opts.MountedHomeDir, homes); err != nil {
 		return nil, err
 	}
@@ -453,11 +455,9 @@ func read(opts Options) (*reading, error) {
 }
 
 // serveMountedHomes sets cfg to serve the mounted home directory itself, if
-// folders are mounted in it and no files directory is set, with the owners
-// of the listed users if sftpit runs as root, or else a warning that they
-// have none. It returns the SFTP path of the directory that holds the
-// listed users' homes.
-func serveMountedHomes(cfg *Config, opts Options, listed []listedUser) (string, error) {
+// folders are mounted in it and no files directory is set. It returns the
+// SFTP path of the directory that holds the listed users' homes.
+func serveMountedHomes(cfg *Config, opts Options) (string, error) {
 	if opts.MountTable == "" || opts.MountedHomeDir == "" || cfg.FilesDir != "" {
 		return "/home", nil
 	}
@@ -472,12 +472,22 @@ func serveMountedHomes(cfg *Config, opts Options, listed []listedUser) (string, 
 		return "", fmt.Errorf("seed_dir can't be used with folders mounted in %s, which is served as it is", opts.MountedHomeDir)
 	}
 	cfg.FilesDir = opts.MountedHomeDir
-	if opts.UID == 0 {
-		cfg.Owners = listedOwners(listed)
-	} else {
-		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("not running as root, so what clients create in %s belongs to uid %d, not to each user's uid", cfg.FilesDir, opts.UID))
-	}
 	return "/", nil
+}
+
+// ownListedFiles gives what each listed user creates to their uid and gid,
+// as the atmoz/sftp image does, when sftpit runs where that image would,
+// with MountedHomeDir set, and as root, which alone can set owners. Not as
+// root, it warns that they have none.
+func ownListedFiles(cfg *Config, opts Options, listed []listedUser) {
+	if opts.MountedHomeDir == "" || len(listed) == 0 || cfg.Upstream != nil {
+		return
+	}
+	if opts.UID != 0 {
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("not running as root, so what clients create belongs to uid %d, not to each user's uid", opts.UID))
+		return
+	}
+	cfg.Owners = listedOwners(listed)
 }
 
 // readFile returns the configuration file name as decoded, or an empty one

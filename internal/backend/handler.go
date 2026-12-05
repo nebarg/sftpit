@@ -26,6 +26,12 @@ type handler struct {
 	// owner, if not nil, is given what the session creates.
 	owner *Owner
 
+	// lockedHome is set for a session confined to a home of its own. As the
+	// directory OpenSSH confines a user to must be, the home is not the
+	// user's to change: what is in its folders is, but not its own entries
+	// or attributes.
+	lockedHome bool
+
 	// perm is the permissions the OPEN or MKDIR being served asks for
 	// whatever it creates, which pkg/sftp loses on the way to the handler.
 	// The relay sets it before passing such a request on, and passes one
@@ -95,6 +101,9 @@ func (h *handler) openFile(r *sftp.Request) (*file, error) {
 			creating = errors.Is(err, fs.ErrNotExist)
 		}
 	}
+	if creating && h.inLockedHome(r.Filepath) {
+		return nil, errPermissionDenied
+	}
 	f, err := h.open(r.Filepath, flag, h.perm)
 	if err != nil {
 		return nil, err
@@ -142,6 +151,9 @@ func (h *handler) shared(name string) string { return path.Join(h.base, name) }
 
 func (h *handler) Filecmd(r *sftp.Request) error {
 	defer h.changing(r.Filepath, r.Target)()
+	if h.changesLockedHome(r) {
+		return errPermissionDenied
+	}
 	name := rootName(r.Filepath)
 	switch r.Method {
 	case "Setstat":
@@ -161,6 +173,34 @@ func (h *handler) Filecmd(r *sftp.Request) error {
 	return errOpUnsupported
 }
 
+// inLockedHome reports whether the virtual path name is the locked home
+// or one of its entries.
+func (h *handler) inLockedHome(name string) bool {
+	return h.lockedHome && path.Dir(name) == "/"
+}
+
+// changesLockedHome reports whether r would change the locked home itself.
+// A request that would fail anyway is let through to fail as it would on
+// OpenSSH, as the kernel looks names up before it checks permissions: a
+// missing entry is still missing, and an existing one still exists.
+func (h *handler) changesLockedHome(r *sftp.Request) bool {
+	exists := func(name string) bool {
+		_, err := h.root.Lstat(rootName(name))
+		return err == nil
+	}
+	switch r.Method {
+	case "Setstat":
+		return h.lockedHome && r.Filepath == "/"
+	case "Mkdir":
+		return h.inLockedHome(r.Filepath) && !exists(r.Filepath)
+	case "Rmdir", "Remove":
+		return h.inLockedHome(r.Filepath) && exists(r.Filepath)
+	case "Rename", "PosixRename":
+		return (h.inLockedHome(r.Filepath) || h.inLockedHome(r.Target)) && exists(r.Filepath)
+	}
+	return false
+}
+
 // mkdir makes the directory name and gives it to the owner, if any.
 func (h *handler) mkdir(name string) error {
 	if err := h.root.Mkdir(name, h.perm); err != nil || h.owner == nil {
@@ -171,6 +211,9 @@ func (h *handler) mkdir(name string) error {
 
 func (h *handler) PosixRename(r *sftp.Request) error {
 	defer h.changing(r.Filepath, r.Target)()
+	if h.changesLockedHome(r) {
+		return errPermissionDenied
+	}
 	return statusError(h.root.Rename(rootName(r.Filepath), rootName(r.Target)))
 }
 

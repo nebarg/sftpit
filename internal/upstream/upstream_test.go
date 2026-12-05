@@ -159,6 +159,24 @@ func TestConnectAnswersKeyboardInteractiveWithThePassword(t *testing.T) {
 	roundTrip(t, u, "/file")
 }
 
+func TestConnectOffersInsecureAlgorithmsOnlyWhenAsked(t *testing.T) {
+	addr := startLegacyServer(t)
+	cfg := upstream.Config{
+		Address:  addr,
+		User:     testUser,
+		Password: testPassword,
+		HostKey:  ssh.FingerprintSHA256(hostKeys[0].PublicKey()),
+	}
+
+	var negotiation *ssh.AlgorithmNegotiationError
+	if _, err := upstream.Connect(t.Context(), cfg); !errors.As(err, &negotiation) {
+		t.Fatalf("Connect without legacy algorithms returned %v, want an *ssh.AlgorithmNegotiationError", err)
+	}
+
+	cfg.LegacyAlgorithms = true
+	roundTrip(t, connect(t, cfg), "/file")
+}
+
 func TestConnectReportsARefusedLogin(t *testing.T) {
 	ln := listen(t)
 	startServer(t, ln, hostKeys, newKey(t), sshfront.Hooks{})

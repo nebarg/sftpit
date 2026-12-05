@@ -86,7 +86,7 @@ func listen(t *testing.T) net.Listener {
 // address.
 func startKeyboardInteractiveServer(t *testing.T) string {
 	t.Helper()
-	cfg := &ssh.ServerConfig{
+	return startSSHServer(t, &ssh.ServerConfig{
 		KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 			answers, err := challenge("", "", []string{"Password: "}, []bool{false})
 			if err != nil {
@@ -97,7 +97,32 @@ func startKeyboardInteractiveServer(t *testing.T) string {
 			}
 			return nil, nil
 		},
-	}
+	})
+}
+
+// startLegacyServer starts an SFTP server that offers only the key
+// exchanges, ciphers and MACs that golang.org/x/crypto/ssh marks as
+// insecure, which testUser logs in to with testPassword, and returns its
+// address.
+func startLegacyServer(t *testing.T) string {
+	t.Helper()
+	insecure := ssh.InsecureAlgorithms()
+	return startSSHServer(t, &ssh.ServerConfig{
+		Config: ssh.Config{KeyExchanges: insecure.KeyExchanges, Ciphers: insecure.Ciphers, MACs: insecure.MACs},
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != testPassword {
+				return nil, errors.New("wrong password")
+			}
+			return nil, nil
+		},
+	})
+}
+
+// startSSHServer starts an SFTP server with an in-memory file system and
+// the first of hostKeys, which logs users in as cfg says, and returns its
+// address.
+func startSSHServer(t *testing.T, cfg *ssh.ServerConfig) string {
+	t.Helper()
 	cfg.AddHostKey(hostKeys[0])
 	ln := listen(t)
 	t.Cleanup(func() { ln.Close() })
@@ -108,13 +133,13 @@ func startKeyboardInteractiveServer(t *testing.T) string {
 			if err != nil {
 				return
 			}
-			go serveKeyboardInteractive(conn, cfg, handler)
+			go serveSSH(conn, cfg, handler)
 		}
 	}()
 	return ln.Addr().String()
 }
 
-func serveKeyboardInteractive(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers) {
+func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers) {
 	defer conn.Close()
 	_, channels, requests, err := ssh.NewServerConn(conn, cfg)
 	if err != nil {

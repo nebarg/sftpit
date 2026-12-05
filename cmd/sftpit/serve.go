@@ -55,7 +55,8 @@ Flags:
                        such as a compose service's name; may be repeated
   --legacy-algorithms  also offer older key exchanges, ciphers and the SHA-1
                        RSA host key signature, for old clients that cannot
-                       connect otherwise
+                       connect otherwise, and the older key exchanges and
+                       ciphers when connecting to an --upstream server
   --seed-dir DIR       start with a copy of the files under DIR, as they
                        are at startup, which a reset restores
   --files-dir DIR      serve the files in DIR, which must exist, and keep
@@ -251,7 +252,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	var passThrough *runs.Upstream
 	var upstreamKey ssh.PublicKey
 	if cfg.Upstream != nil {
-		up, err := connectUpstream(ctx, cfg.Upstream, hostKeys)
+		up, err := connectUpstream(ctx, cfg.Upstream, cfg.LegacyAlgorithms, hostKeys)
 		if err != nil {
 			if ctx.Err() != nil {
 				// Stopped while connecting, which is not a failure.
@@ -334,20 +335,22 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 }
 
 // connectUpstream connects to the server that sessions pass through to,
-// as cfg says, checking that it is not this sftpit, which serves hostKeys.
-func connectUpstream(ctx context.Context, cfg *config.Upstream, hostKeys []ssh.Signer) (*upstream.Upstream, error) {
+// as cfg says, also offering insecure algorithms if legacy is set, and
+// checks that it is not this sftpit, which serves hostKeys.
+func connectUpstream(ctx context.Context, cfg *config.Upstream, legacy bool, hostKeys []ssh.Signer) (*upstream.Upstream, error) {
 	own := make([]ssh.PublicKey, len(hostKeys))
 	for i, key := range hostKeys {
 		own[i] = key.PublicKey()
 	}
 	return upstream.Connect(ctx, upstream.Config{
-		Address:     cfg.Address,
-		User:        cfg.User,
-		Password:    cfg.Password,
-		Key:         cfg.Key,
-		HostKey:     cfg.HostKey,
-		KnownHosts:  cfg.KnownHosts,
-		OwnHostKeys: own,
+		Address:          cfg.Address,
+		User:             cfg.User,
+		Password:         cfg.Password,
+		Key:              cfg.Key,
+		HostKey:          cfg.HostKey,
+		KnownHosts:       cfg.KnownHosts,
+		OwnHostKeys:      own,
+		LegacyAlgorithms: legacy,
 	})
 }
 

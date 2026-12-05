@@ -260,7 +260,7 @@ By default sftpit serves SFTP on `127.0.0.1:2122` and the dashboard and API on `
 | Flag | Effect |
 |---|---|
 | `--sftp-listen ADDR`, `--http-listen ADDR` | Listen elsewhere. Addresses must be loopback, such as `127.0.0.1:2200`, except in a container. Port `0` picks a free port. |
-| `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise. Off by default. |
+| `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise, and the older key exchanges and ciphers when connecting to an `--upstream` server. Off by default. |
 | `--seed-dir DIR` | Start with a copy of the files in `DIR`, which a reset restores. |
 | `--files-dir DIR` | Serve the files in `DIR` and keep what clients write there, as a real server would. |
 | `--upstream ADDR` | Pass every session through to another SFTP server, such as a staging server, instead of serving files. See [Passing sessions through to another server](#passing-sessions-through-to-another-server). |
@@ -284,9 +284,10 @@ Users can be given after the flags, in the form the `atmoz/sftp` image takes, so
 
 - Each user is `name:password`, optionally followed by `:uid:gid:folder,folder`.
 - Each of these users has a home of their own, `/home/<name>` in the files, which they see as `/`. The folders are made inside it at startup and at every reset, so two users who both ask for `upload` get one each. A user cannot reach other users' files.
+- As with the `atmoz/sftp` image, a user cannot create, remove or rename anything directly in their home, or change the home's permissions, so give them a folder to write to, such as `upload`. Files and folders already in the home can still be read and written.
 - To give such a user starting files, put them under `home/<name>/` in the seed folder.
 - In the Files view and the files API, their files appear under `/home/<name>/`, or under `/<name>/` while folders are mounted in the homes. Faults and read-only paths use the paths the client sends, such as `/upload`.
-- The `uid` and `gid` set who owns what the user creates while folders are mounted in the homes, as described in [Docker Compose](#running-sftpit). Otherwise they are accepted and not used.
+- With `--profile container`, running as root, the `uid` and `gid` set who owns what the user creates, as described in [Docker Compose](#running-sftpit). Otherwise they are accepted and not used.
 - An encrypted password, marked with `:e`, is refused: give the password itself.
 - With `--profile container`, the keys in the files mounted at `/home/<name>/.ssh/keys/` are that user's login keys, as for the `atmoz/sftp` image, and the password may then be left empty, as in `foo::1001`. A user with a password and keys can use either. Without the container profile, a password is required.
 - The `SFTP_USERS` environment variable lists users in the same form, separated by spaces. With `--profile container`, so does `/etc/sftp/users.conf`, one to a line, or `/etc/sftp-users.conf` if only that exists. In the variable and the files, a user who logs in only with keys can be given by name alone, as in `foo`.
@@ -348,7 +349,7 @@ Add the service to the project's `docker-compose.yml`, as [`examples/compose`](e
   - `--seed-dir` cannot be used.
 
   Mounting only login keys in `.ssh` keeps the files temporary.
-- The image runs as root, as the `atmoz/sftp` image does, so that it can write to mounted folders. What a user given in that form creates in them belongs to their `uid` and `gid`. A user with no `uid` gets one from 1000 upward, and a user with no `gid` gets group 100 (`users`), as the `atmoz/sftp` image picks them. The folders in a user's entry are made, if missing, with the user's `uid` and group 100, and the homes belong to root. Users from a configuration file leave what they create to root. With `user` set, sftpit runs as that user and cannot set owners, and says so when it starts. Docker on macOS may not keep the owners set in a folder mounted from the Mac, which then shows every file as root's in the container and as the Mac user's on the Mac.
+- The image runs as root, as the `atmoz/sftp` image does, so that it can write to mounted folders. What a user given in that form creates belongs to their `uid` and `gid`, in mounted folders and in temporary files alike. A user with no `uid` gets one from 1000 upward, and a user with no `gid` gets group 100 (`users`), as the `atmoz/sftp` image picks them. The folders in a user's entry are made, if missing, with the user's `uid` and group 100, and the homes belong to root. Users from a configuration file leave what they create to root. With `user` set, sftpit runs as that user and cannot set owners, and says so when it starts. Docker on macOS may not keep the owners set in a folder mounted from the Mac, which then shows every file as root's in the container and as the Mac user's on the Mac.
 - To run another command in the image, such as `version`, override the entrypoint: `docker run --rm --entrypoint /usr/local/bin/sftpit sftpit:local version`.
 - Host keys mounted at `/etc/ssh/ssh_host_ed25519_key`, `/etc/ssh/ssh_host_ecdsa_key` and `/etc/ssh/ssh_host_rsa_key`, as for the `atmoz/sftp` image, are used when present. Only the ones present are served, and the key files must be readable by the user the container runs as. A key that cannot be read or parsed stops sftpit from starting.
 - `--control-host sftpit` lets the API answer requests addressed to `sftpit`, so any container on the network can turn faults on.
