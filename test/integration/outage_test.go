@@ -2,6 +2,7 @@ package integration
 
 import (
 	"errors"
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
@@ -48,18 +49,17 @@ func TestOpenSSHOutages(t *testing.T) {
 			work := t.TempDir()
 			writeFile(t, filepath.Join(work, "orders.csv"), data)
 
-			out, err := openSSH(t, sftpPath, srv, work, tt.batch)
-			downAt := time.Now()
-			if err == nil {
-				t.Errorf("the first sftp succeeded, want the outage to end it:\n%s", out)
+			first := make(chan sftpResult, 1)
+			cmd := openSSHCommand(t, sftpPath, srv, work, tt.batch)
+			go func() {
+				out, err := cmd.CombinedOutput()
+				first <- sftpResult{out, err}
+			}()
+			assertRefused(t, srv.addr, awaitOutage(t, srv))
+			if r := <-first; r.err == nil {
+				t.Errorf("the first sftp succeeded, want the outage to end it:\n%s", r.out)
 			}
-			if conn, err := net.Dial("tcp", srv.addr); !errors.Is(err, syscall.ECONNREFUSED) {
-				if err == nil {
-					conn.Close()
-				}
-				t.Errorf("a connection during the outage = %v, want it refused", err)
-			}
-			time.Sleep(time.Until(downAt.Add(outage + 500*time.Millisecond)))
+			awaitListening(t, srv)
 			if out, err := openSSH(t, sftpPath, srv, work, "ls\n"); err != nil {
 				t.Errorf("sftp after the outage failed: %v\n%s", err, out)
 			}
@@ -76,4 +76,79 @@ func TestOpenSSHOutages(t *testing.T) {
 			}
 		})
 	}
+}
+
+type sftpResult struct {
+	out []byte
+	err error
+}
+
+// awaitOutage waits for srv to go down, and returns when it will be up
+// again.
+func awaitOutage(t *testing.T, srv *server) time.Time {
+	t.Helper()
+	deadline := time.Now().Add(clientTimeout)
+	for {
+		if until, down := srv.runs.Server().Outage(); down {
+			return until
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the server did not go down")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// awaitListening waits for srv's outage to end and for it to accept
+// connections again.
+func awaitListening(t *testing.T, srv *server) {
+	t.Helper()
+	deadline := time.Now().Add(clientTimeout)
+	for {
+		if _, down := srv.runs.Server().Outage(); !down {
+			conn, err := net.Dial("tcp", srv.addr)
+			if err == nil {
+				conn.Close()
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the server did not listen again after its outage")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// assertRefused fails the test unless a connection to addr is refused before
+// deadline. A connection reset before the peer sends anything, as it connects
+// or after, is tried again: a child process this test binary forked before
+// the listener closed holds a copy of it until the child execs, so the kernel
+// can take a connection that the server never accepts, and resets it once
+// the copy closes.
+func assertRefused(t *testing.T, addr string, deadline time.Time) {
+	t.Helper()
+	for {
+		conn, err := net.Dial("tcp", addr)
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return
+		}
+		var read []byte
+		if err == nil {
+			read, err = readUntilReset(conn, deadline)
+		}
+		if !errors.Is(err, syscall.ECONNRESET) || len(read) > 0 || time.Now().After(deadline) {
+			t.Errorf("a connection during the outage read %q and ended with %v, want it refused", read, err)
+			return
+		}
+	}
+}
+
+// readUntilReset reads conn until it fails or deadline passes, closes it, and
+// returns what it read and the error that ended the read.
+func readUntilReset(conn net.Conn, deadline time.Time) ([]byte, error) {
+	defer conn.Close()
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(conn)
 }
