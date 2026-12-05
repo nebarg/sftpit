@@ -89,9 +89,8 @@ type Manager struct {
 	// resetting serialises each reset, each change of the current run's
 	// rules or faults, so that none arms timers on a run that a reset is
 	// ending, and Close. It is held for the whole of a reset, so nothing
-	// that only reads takes it. It guards activeRun.stops and
-	// activeRun.lastFault, and closed, which Close sets so that nothing
-	// starts or changes a run after it.
+	// that only reads takes it. It guards activeRun.lastFault, and closed,
+	// which Close sets so that nothing starts or changes a run after it.
 	resetting sync.Mutex
 	closed    bool
 
@@ -125,10 +124,8 @@ type activeRun struct {
 	handler sshfront.Handler
 	hooks   sshfront.Hooks
 
-	// stops stop the timers armed for the run: those it started with, and
-	// those of each change of its rules. They are guarded by the Manager's
-	// resetting.
-	stops []func()
+	// timers take the listener down at the moments of the run's rules.
+	timers *runTimers
 
 	// faults are the faults added to the run in plain terms, in the order
 	// added. A change replaces the slice, never its elements, since readers
@@ -143,13 +140,6 @@ func (a *activeRun) closeFiles() error {
 		return nil
 	}
 	return a.root.Close()
-}
-
-// stopTimers stops every timer armed for the run.
-func (a *activeRun) stopTimers() {
-	for _, stop := range a.stops {
-		stop()
-	}
 }
 
 // Start snapshots the seed in the workspace w and starts the first run,
@@ -204,7 +194,7 @@ func (m *Manager) Close() error {
 	m.resetting.Lock()
 	defer m.resetting.Unlock()
 	m.closed = true
-	m.current.stopTimers()
+	m.current.timers.stop()
 	if closeErr := m.current.closeFiles(); closeErr != nil {
 		err = errors.Join(err, fmt.Errorf("runs: close the run's files: %w", closeErr))
 	}
@@ -281,7 +271,7 @@ func (m *Manager) replaceRules(current *activeRun, revision uint64, rules []faul
 	if err != nil {
 		return faults.RuleSet{}, err
 	}
-	current.stops = append(current.stops, armTimers(timers, m.srv, m.logger, current.events.Record))
+	current.timers.arm(timers)
 	set := current.rules.Rules()
 	current.events.Record(events.Event{Kind: events.RulesChanged, Rules: &events.Rules{Revision: set.Revision, Previous: revision}})
 	return set, nil
@@ -302,7 +292,7 @@ func (m *Manager) Events() *events.Recorder {
 // once every session of current has finished, with the workspace's files
 // deleted if it serves them.
 func (m *Manager) restart(ctx context.Context, current *activeRun) (*activeRun, error) {
-	current.stopTimers()
+	current.timers.stop()
 	if err := m.srv.Pause(ctx); err != nil {
 		return nil, fmt.Errorf("runs: wait for the run's sessions to finish: %w", err)
 	}
@@ -382,7 +372,7 @@ func (m *Manager) begin() (*activeRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	run := &activeRun{started: started, rules: rules, events: rec, hooks: connectionHooks(rules, m.logger, rec.Record)}
+	run := &activeRun{started: started, rules: rules, events: rec, hooks: connectionHooks(rules, m.logger, rec.Record), timers: newRunTimers(m.srv, m.logger, rec.Record)}
 	var open Opener
 	if m.opts.Upstream != nil {
 		open = upstreamOpener(m.opts.Upstream, rec.Record)
