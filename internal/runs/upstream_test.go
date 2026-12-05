@@ -134,6 +134,39 @@ func TestAnUpstreamThatEndsASessionIsRecorded(t *testing.T) {
 	}
 }
 
+func TestAnUpstreamThatEndsASessionIsRecordedWhenAWriteFindsItFirst(t *testing.T) {
+	m, addr := startManager(t, Options{Upstream: &Upstream{Address: upstreamAddress, Open: func(context.Context) (io.ReadWriteCloser, error) {
+		return newEndedChannel(), nil
+	}}})
+
+	if _, err := sftp.NewClient(dialSSH(t, addr)); err == nil {
+		t.Error("an SFTP session started though the upstream had ended it")
+	}
+	e := awaitEvent(t, m.Events(), events.UpstreamFailed)
+	if want := upstreamAddress + " ended the session"; e.Error != want || e.User != testUser {
+		t.Errorf("recorded %+v, want %q for %s", e, want, testUser)
+	}
+}
+
+// endedChannel is an SSH channel that the server has closed, as a writer
+// finds it before a reader does: writes fail at once, and reads wait until
+// the channel is closed.
+type endedChannel struct{ closed chan struct{} }
+
+func newEndedChannel() *endedChannel { return &endedChannel{closed: make(chan struct{})} }
+
+func (c *endedChannel) Read([]byte) (int, error) {
+	<-c.closed
+	return 0, net.ErrClosed
+}
+
+func (c *endedChannel) Write([]byte) (int, error) { return 0, io.EOF }
+
+func (c *endedChannel) Close() error {
+	close(c.closed)
+	return nil
+}
+
 func TestStartRefusesFilesOfItsOwnWithAnUpstream(t *testing.T) {
 	u, _ := inMemoryUpstream()
 	for name, opts := range map[string]Options{

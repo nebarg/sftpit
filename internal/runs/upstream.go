@@ -49,7 +49,9 @@ func upstreamOpener(u *Upstream, record func(events.Event)) Opener {
 }
 
 // upstreamSession is a session on an Upstream that calls ended if the
-// server ends it before it is closed.
+// server ends it before it is closed. A read that reaches the end, or a
+// write that fails, can be first to find that the server has ended it, and
+// whichever is first ends the session and closes it.
 type upstreamSession struct {
 	io.ReadWriteCloser
 	closed atomic.Bool
@@ -59,6 +61,14 @@ type upstreamSession struct {
 func (s *upstreamSession) Read(p []byte) (int, error) {
 	n, err := s.ReadWriteCloser.Read(p)
 	if errors.Is(err, io.EOF) && !s.closed.Load() {
+		s.ended()
+	}
+	return n, err
+}
+
+func (s *upstreamSession) Write(p []byte) (int, error) {
+	n, err := s.ReadWriteCloser.Write(p)
+	if err != nil && !s.closed.Load() {
 		s.ended()
 	}
 	return n, err
