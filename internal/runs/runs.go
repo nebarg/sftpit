@@ -15,6 +15,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
@@ -40,20 +41,22 @@ type Opener func(ctx context.Context, conn *sshfront.Conn) (io.ReadWriteCloser, 
 // that policy makes read-only for the user are its opts.ReadOnly. Each
 // session logs with the connection's ID and user, as the SSH server does,
 // and records its events, if opts.Record is set, with the connection's ID,
-// user and key.
+// user and key, and the session's number.
 func Handler(open Opener, rules *faults.Engine, policy config.Policy, opts sftpproxy.Options) sshfront.Handler {
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var sessions atomic.Uint64
 	return func(ctx context.Context, conn *sshfront.Conn, channel io.ReadWriteCloser) error {
 		opts := opts
 		opts.Conn, opts.Listener = conn, conn.Server()
 		opts.ReadOnly = policy.ReadOnlyFor(conn.User())
 		opts.Logger = logger.With("conn", conn.ID(), "user", conn.User())
 		if record := opts.Record; record != nil {
+			session := sessions.Add(1)
 			opts.Record = func(e events.Event) {
-				e.Connection, e.User, e.KeyFingerprint = conn.ID(), conn.User(), conn.KeyFingerprint()
+				e.Connection, e.Session, e.User, e.KeyFingerprint = conn.ID(), session, conn.User(), conn.KeyFingerprint()
 				record(e)
 			}
 		}

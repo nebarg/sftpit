@@ -1,6 +1,8 @@
 package runs
 
 import (
+	"fmt"
+	"io"
 	"net"
 	"slices"
 	"testing"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/pkg/sftp"
 
+	"github.com/nebarg/sftpit/internal/activity"
 	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/faults"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
@@ -135,5 +138,68 @@ func awaitEvent(t *testing.T, rec *events.Recorder, kind events.Kind) events.Eve
 			t.Fatalf("no %s event", kind)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestActivityKeepsApartTransfersOfOneFile(t *testing.T) {
+	m, addr := startManager(t, Options{})
+	rec := m.Events()
+	conn := dialSSH(t, addr)
+	first, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatalf("sftp.NewClient: %v", err)
+	}
+	second, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatalf("sftp.NewClient: %v", err)
+	}
+	w, err := first.Create("/f")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := w.Write([]byte("abcdef")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	w.Close()
+
+	// Two downloads of /f at once in the first session, and one in the
+	// second, whose request IDs and handles are the same as the first's.
+	a, b, c := openFile(t, first, "/f"), openFile(t, first, "/f"), openFile(t, second, "/f")
+	readBytes(t, a, 2)
+	readBytes(t, b, 6)
+	readBytes(t, c, 4)
+	a.Close()
+	b.Close()
+	c.Close()
+	first.Close()
+	second.Close()
+	conn.Close()
+	awaitEvent(t, rec, events.Disconnected)
+
+	var got []string
+	for _, l := range activity.Lines(rec.Events().Events, nil) {
+		if l.Kind == "download" || l.Kind == "open" {
+			got = append(got, fmt.Sprintf("%s %s %d bytes, %d requests", l.Kind, l.Path, l.Bytes, len(l.Requests)))
+		}
+	}
+	want := []string{"download /f 2 bytes, 3 requests", "download /f 6 bytes, 3 requests", "download /f 4 bytes, 3 requests"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the downloads are %q, want %q", got, want)
+	}
+}
+
+func openFile(t *testing.T, c *sftp.Client, name string) *sftp.File {
+	t.Helper()
+	f, err := c.Open(name)
+	if err != nil {
+		t.Fatalf("Open %s: %v", name, err)
+	}
+	return f
+}
+
+func readBytes(t *testing.T, f *sftp.File, n int) {
+	t.Helper()
+	if _, err := io.ReadFull(f, make([]byte, n)); err != nil {
+		t.Fatalf("read %d bytes: %v", n, err)
 	}
 }

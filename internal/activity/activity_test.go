@@ -20,9 +20,21 @@ func numbered(evs ...events.Event) []events.Event {
 	return evs
 }
 
-// op is a request of connection 1.
+// op is a request of connection 1's session 1.
 func op(id uint32, request, path, reply string) events.Event {
-	return events.Event{Kind: events.Operation, Connection: 1, User: "test", Request: request, RequestID: &id, Path: path, Reply: reply}
+	return events.Event{Kind: events.Operation, Connection: 1, Session: 1, User: "test", Request: request, RequestID: &id, Path: path, Reply: reply}
+}
+
+// on returns e as an event of handle h.
+func on(h uint64, e events.Event) events.Event {
+	e.Handle = h
+	return e
+}
+
+// inSecond returns e as an event of connection 1's session 2.
+func inSecond(e events.Event) events.Event {
+	e.Session = 2
+	return e
 }
 
 func faulted(e events.Event, rule string) events.Event {
@@ -33,20 +45,21 @@ func faulted(e events.Event, rule string) events.Event {
 func fault(conn uint64, id uint32, request, path, rule, typ string) events.Event {
 	e := events.Event{Kind: events.FaultInjected, Connection: conn, User: "test", Request: request, Path: path, Rule: rule, Fault: &events.Fault{Type: events.FaultType(typ)}}
 	if id != 0 {
-		e.RequestID = &id
+		e.Session, e.RequestID = 1, &id
 	}
 	return e
 }
 
-// open, transfer and login are events of connection 1.
-func open(id uint32, path, mode string) events.Event {
-	e := op(id, "SSH_FXP_OPEN", path, "SSH_FXP_HANDLE")
+// open, transfer and login are events of connection 1, and open and
+// transfer of its session 1 and handle h.
+func open(id uint32, h uint64, path, mode string) events.Event {
+	e := on(h, op(id, "SSH_FXP_OPEN", path, "SSH_FXP_HANDLE"))
 	e.Mode = mode
 	return e
 }
 
-func transfer(path string, t events.Totals) events.Event {
-	return events.Event{Kind: events.Transfer, Connection: 1, User: "test", Path: path, Transfer: &t}
+func transfer(h uint64, path string, t events.Totals) events.Event {
+	return events.Event{Kind: events.Transfer, Connection: 1, Session: 1, Handle: h, User: "test", Path: path, Transfer: &t}
 }
 
 func login() []events.Event {
@@ -101,13 +114,13 @@ func TestLines(t *testing.T) {
 			"a session that uploads, lists and logs out",
 			append(login(),
 				op(1, "SSH_FXP_REALPATH", "/", "SSH_FXP_NAME"),
-				open(2, "/in/a.csv", "write"),
-				transfer("/in/a.csv", events.Totals{Mode: "write", Writes: 4, BytesWritten: 131072, Closed: "close"}),
-				op(3, "SSH_FXP_CLOSE", "/in/a.csv", "SSH_FX_OK"),
-				op(4, "SSH_FXP_OPENDIR", "/in", "SSH_FXP_HANDLE"),
-				op(5, "SSH_FXP_READDIR", "/in", "SSH_FXP_NAME"),
-				op(6, "SSH_FXP_READDIR", "/in", "SSH_FX_EOF"),
-				op(7, "SSH_FXP_CLOSE", "/in", "SSH_FX_OK"),
+				open(2, 1, "/in/a.csv", "write"),
+				transfer(1, "/in/a.csv", events.Totals{Mode: "write", Writes: 4, BytesWritten: 131072, Closed: "close"}),
+				on(1, op(3, "SSH_FXP_CLOSE", "/in/a.csv", "SSH_FX_OK")),
+				on(2, op(4, "SSH_FXP_OPENDIR", "/in", "SSH_FXP_HANDLE")),
+				on(2, op(5, "SSH_FXP_READDIR", "/in", "SSH_FXP_NAME")),
+				on(2, op(6, "SSH_FXP_READDIR", "/in", "SSH_FX_EOF")),
+				on(2, op(7, "SSH_FXP_CLOSE", "/in", "SSH_FX_OK")),
 				events.Event{Kind: events.Disconnected, Connection: 1, User: "test"},
 			),
 			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
@@ -163,11 +176,11 @@ func TestLines(t *testing.T) {
 		{
 			"an upload cut off partway, with its fault on a write",
 			append(login(),
-				open(1, "/in/a.csv", "write"),
-				fault(1, 2, "SSH_FXP_WRITE", "/in/a.csv", "cut", "fail"),
-				faulted(op(2, "SSH_FXP_WRITE", "/in/a.csv", "SSH_FX_FAILURE"), "cut"),
-				events.Event{Kind: events.Transfer, Connection: 1, Path: "/in/a.csv", Rule: "cut", Transfer: &events.Totals{Mode: "write", Writes: 1, BytesWritten: 32768, Closed: "close", Faulted: true}},
-				op(3, "SSH_FXP_CLOSE", "/in/a.csv", "SSH_FX_OK"),
+				open(1, 1, "/in/a.csv", "write"),
+				on(1, fault(1, 2, "SSH_FXP_WRITE", "/in/a.csv", "cut", "fail")),
+				on(1, faulted(op(2, "SSH_FXP_WRITE", "/in/a.csv", "SSH_FX_FAILURE"), "cut")),
+				faulted(transfer(1, "/in/a.csv", events.Totals{Mode: "write", Writes: 1, BytesWritten: 32768, Closed: "close", Faulted: true}), "cut"),
+				on(1, op(3, "SSH_FXP_CLOSE", "/in/a.csv", "SSH_FX_OK")),
 			),
 			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
 3 upload fault path=/in/a.csv reason=failure fault=cut(cut) bytes=32768 took=3s
@@ -180,9 +193,9 @@ func TestLines(t *testing.T) {
 		{
 			"an upload cut off by a dropped connection, with its write's reply lost",
 			append(login(),
-				open(1, "/in/a.csv", "write"),
-				fault(1, 2, "SSH_FXP_WRITE", "/in/a.csv", "cut", "partial_upload"),
-				events.Event{Kind: events.Transfer, Connection: 1, Path: "/in/a.csv", Rule: "cut", Transfer: &events.Totals{Mode: "write", Writes: 1, BytesWritten: 32768, Closed: "session_ended", Faulted: true}},
+				open(1, 1, "/in/a.csv", "write"),
+				on(1, fault(1, 2, "SSH_FXP_WRITE", "/in/a.csv", "cut", "partial_upload")),
+				faulted(transfer(1, "/in/a.csv", events.Totals{Mode: "write", Writes: 1, BytesWritten: 32768, Closed: "session_ended", Faulted: true}), "cut"),
 				events.Event{Kind: events.Disconnected, Connection: 1, User: "test"},
 			),
 			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
@@ -196,9 +209,9 @@ func TestLines(t *testing.T) {
 		{
 			"a download its connection's end cut off, and one still going",
 			append(login(),
-				open(1, "/out/a.csv", "read"),
-				transfer("/out/a.csv", events.Totals{Mode: "read", Reads: 2, BytesRead: 65536, Closed: "session_ended"}),
-				open(2, "/out/b.csv", "read"),
+				open(1, 1, "/out/a.csv", "read"),
+				transfer(1, "/out/a.csv", events.Totals{Mode: "read", Reads: 2, BytesRead: 65536, Closed: "session_ended"}),
+				open(2, 2, "/out/b.csv", "read"),
 			),
 			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
 3 download failed path=/out/a.csv reason=connection_closed bytes=65536 took=1s
@@ -223,6 +236,54 @@ func TestLines(t *testing.T) {
   open_write permission_denied failed
 4 realpath failed path=/nowhere/.. reason=no_such_file
   realpath no_such_file failed
+`,
+		},
+		{
+			"two downloads of one file at once",
+			append(login(),
+				open(1, 1, "/out/a.csv", "read"),
+				open(2, 2, "/out/a.csv", "read"),
+				transfer(1, "/out/a.csv", events.Totals{Mode: "read", Reads: 1, BytesRead: 3, Closed: "close"}),
+				on(1, op(3, "SSH_FXP_CLOSE", "/out/a.csv", "SSH_FX_OK")),
+				transfer(2, "/out/a.csv", events.Totals{Mode: "read", Reads: 2, BytesRead: 6, Closed: "close"}),
+				on(2, op(4, "SSH_FXP_CLOSE", "/out/a.csv", "SSH_FX_OK")),
+			),
+			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
+3 download ok path=/out/a.csv bytes=3 took=2s
+  open_read ok ok
+  read ok ok count=1 bytes=3
+  close ok ok
+4 download ok path=/out/a.csv bytes=6 took=3s
+  open_read ok ok
+  read ok ok count=2 bytes=6
+  close ok ok
+`,
+		},
+		{
+			"two sessions of one connection, with the same request IDs and handles",
+			append(login(),
+				open(1, 1, "/in/a.csv", "write"),
+				inSecond(open(1, 1, "/in/b.csv", "write")),
+				fault(1, 2, "SSH_FXP_STAT", "/in/a.csv", "drop", "close_connection"),
+				inSecond(op(2, "SSH_FXP_STAT", "/in/b.csv", "SSH_FXP_ATTRS")),
+				inSecond(transfer(1, "/in/b.csv", events.Totals{Mode: "write", Writes: 1, BytesWritten: 5, Closed: "close"})),
+				inSecond(on(1, op(3, "SSH_FXP_CLOSE", "/in/b.csv", "SSH_FX_OK"))),
+				transfer(1, "/in/a.csv", events.Totals{Mode: "write", Writes: 1, BytesWritten: 7, Closed: "session_ended"}),
+				events.Event{Kind: events.Disconnected, Connection: 1, User: "test"},
+			),
+			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
+3 upload failed path=/in/a.csv reason=connection_closed bytes=7 took=6s
+  open_write ok ok
+  write ok ok count=1 bytes=7
+4 upload ok path=/in/b.csv bytes=5 took=3s
+  open_write ok ok
+  write ok ok count=1 bytes=5
+  close ok ok
+6 check ok path=/in/b.csv
+  stat ok ok
+5 check fault path=/in/a.csv reason=connection_closed fault=drop(drop)
+  stat connection_closed fault
+10 disconnected ok took=8s
 `,
 		},
 		{
@@ -277,23 +338,26 @@ func sessions(n int) []events.Event {
 	for conn := uint64(1); len(evs) < n; conn++ {
 		session := append(login(),
 			op(1, "SSH_FXP_REALPATH", "/", "SSH_FXP_NAME"),
-			open(2, "/in/a.csv", "write"),
-			transfer("/in/a.csv", events.Totals{Mode: "write", Writes: 4, BytesWritten: 131072, Closed: "close"}),
-			op(3, "SSH_FXP_CLOSE", "/in/a.csv", "SSH_FX_OK"),
-			op(4, "SSH_FXP_OPENDIR", "/out", "SSH_FXP_HANDLE"),
-			op(5, "SSH_FXP_READDIR", "/out", "SSH_FXP_NAME"),
-			op(6, "SSH_FXP_READDIR", "/out", "SSH_FX_EOF"),
-			op(7, "SSH_FXP_CLOSE", "/out", "SSH_FX_OK"),
+			open(2, 1, "/in/a.csv", "write"),
+			transfer(1, "/in/a.csv", events.Totals{Mode: "write", Writes: 4, BytesWritten: 131072, Closed: "close"}),
+			on(1, op(3, "SSH_FXP_CLOSE", "/in/a.csv", "SSH_FX_OK")),
+			on(2, op(4, "SSH_FXP_OPENDIR", "/out", "SSH_FXP_HANDLE")),
+			on(2, op(5, "SSH_FXP_READDIR", "/out", "SSH_FXP_NAME")),
+			on(2, op(6, "SSH_FXP_READDIR", "/out", "SSH_FX_EOF")),
+			on(2, op(7, "SSH_FXP_CLOSE", "/out", "SSH_FX_OK")),
 			fault(1, 8, "SSH_FXP_REMOVE", "/out/r.csv", "deletes-fail-1", "fail"),
 			faulted(op(8, "SSH_FXP_REMOVE", "/out/r.csv", "SSH_FX_PERMISSION_DENIED"), "deletes-fail-1"),
 			op(9, "SSH_FXP_STAT", "/out/x", "SSH_FX_NO_SUCH_FILE"),
-			open(10, "/out/b.csv", "read"),
-			transfer("/out/b.csv", events.Totals{Mode: "read", Reads: 2, BytesRead: 65536, Closed: "close"}),
-			op(11, "SSH_FXP_CLOSE", "/out/b.csv", "SSH_FX_OK"),
+			open(10, 3, "/out/b.csv", "read"),
+			transfer(3, "/out/b.csv", events.Totals{Mode: "read", Reads: 2, BytesRead: 65536, Closed: "close"}),
+			on(3, op(11, "SSH_FXP_CLOSE", "/out/b.csv", "SSH_FX_OK")),
 			events.Event{Kind: events.Disconnected, Connection: 1, User: "test"},
 		)
 		for i := range session {
 			session[i].Connection = conn
+			if session[i].Session != 0 {
+				session[i].Session = conn
+			}
 		}
 		evs = append(evs, session...)
 	}

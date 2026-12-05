@@ -109,8 +109,8 @@ func Lines(evs []events.Event, names map[string]string) []Line {
 	b := &builder{
 		names:   names,
 		conns:   make(map[uint64]*conn),
-		open:    make(map[openKey]*Line),
-		closing: make(map[openKey]*Line),
+		open:    make(map[handleKey]*Line),
+		closing: make(map[handleKey]*Line),
 		pending: make(map[requestKey]events.Event),
 	}
 	for _, e := range evs {
@@ -133,8 +133,8 @@ type builder struct {
 	// open are the transfers and listings whose handles are open, and
 	// closing the transfers whose totals are in, which their closes are
 	// still to join.
-	open    map[openKey]*Line
-	closing map[openKey]*Line
+	open    map[handleKey]*Line
+	closing map[handleKey]*Line
 	// pending are faults on requests whose replies have not been sent.
 	pending map[requestKey]events.Event
 }
@@ -147,16 +147,15 @@ type conn struct {
 	fault *events.Event
 }
 
-type openKey struct {
-	conn    uint64
-	path    string
-	listing bool
-}
+// handleKey identifies a handle, and requestKey a request, within a run.
+type handleKey struct{ session, handle uint64 }
 
 type requestKey struct {
-	conn uint64
-	id   uint32
+	session uint64
+	id      uint32
 }
+
+func handleOf(e events.Event) handleKey { return handleKey{e.Session, e.Handle} }
 
 func (b *builder) add(e events.Event) {
 	switch e.Kind {
@@ -209,7 +208,7 @@ func (b *builder) faultOf(e events.Event) *Fault {
 func (b *builder) fault(e events.Event) {
 	switch {
 	case e.RequestID != nil:
-		b.pending[requestKey{e.Connection, *e.RequestID}] = e
+		b.pending[requestKey{e.Session, *e.RequestID}] = e
 	case e.Connection == 0:
 		kind := "fault"
 		if e.Fault != nil && e.Fault.Type == events.ListenerDownFault {
@@ -237,7 +236,7 @@ func (b *builder) disconnected(e events.Event) {
 	// order the faults were injected.
 	var stopped []events.Event
 	for key, fault := range b.pending {
-		if key.conn == e.Connection {
+		if fault.Connection == e.Connection {
 			delete(b.pending, key)
 			stopped = append(stopped, fault)
 		}
@@ -245,24 +244,24 @@ func (b *builder) disconnected(e events.Event) {
 	slices.SortFunc(stopped, func(a, b events.Event) int { return cmp.Compare(a.ID, b.ID) })
 	for _, fault := range stopped {
 		r := Request{Request: requestName(fault.Request, ""), Path: fault.Path, Target: fault.Target, Reply: ConnectionClosed, Outcome: ByFault, Fault: b.faultOf(fault)}
-		if l := b.openFor(fault.Connection, fault.Path, r.Request); l != nil {
+		if l := b.openFor(fault); l != nil {
 			l.addRequest(r)
 			continue
 		}
-		if l := b.closing[openKey{fault.Connection, fault.Path, false}]; l != nil && (r.Request == "read" || r.Request == "write") {
+		if l := b.closing[handleOf(fault)]; l != nil && (r.Request == "read" || r.Request == "write") {
 			l.addRequest(r)
 			continue
 		}
 		l := b.newLine(fault, kindOf(r.Request))
 		l.addRequest(r)
 	}
-	for key := range b.open {
-		if key.conn == e.Connection && key.listing {
+	for key, l := range b.open {
+		if l.Connection == e.Connection && l.Kind == "listing" {
 			delete(b.open, key)
 		}
 	}
-	for key := range b.closing {
-		if key.conn == e.Connection {
+	for key, l := range b.closing {
+		if l.Connection == e.Connection {
 			delete(b.closing, key)
 		}
 	}
@@ -284,7 +283,7 @@ func (b *builder) operation(e events.Event) {
 	name := requestName(e.Request, e.Mode)
 	r := Request{Request: name, Path: e.Path, Target: e.Target, Reply: replyName(e.Reply), Outcome: OK, Duration: e.Duration}
 	if e.RequestID != nil {
-		key := requestKey{e.Connection, *e.RequestID}
+		key := requestKey{e.Session, *e.RequestID}
 		if fault, ok := b.pending[key]; ok {
 			delete(b.pending, key)
 			r.Outcome, r.Fault = ByFault, b.faultOf(fault)
@@ -301,32 +300,29 @@ func (b *builder) operation(e events.Event) {
 	case "open_read", "open_write":
 		l := b.newLine(e, kindOf(name))
 		l.addRequest(r)
-		if e.Reply == "SSH_FXP_HANDLE" {
-			key := openKey{e.Connection, e.Path, false}
-			b.open[key] = l
-			delete(b.closing, key)
-		}
+		b.opened(e, l)
 		l.ReadOnly = e.ReadOnly
 		return
 	case "opendir":
 		l := b.newLine(e, "listing")
 		l.addRequest(r)
-		if e.Reply == "SSH_FXP_HANDLE" {
-			b.open[openKey{e.Connection, e.Path, true}] = l
-		}
+		b.opened(e, l)
 		return
 	case "readdir", "read", "write", "fstat", "fsetstat":
-		if l := b.openFor(e.Connection, e.Path, name); l != nil {
+		if l := b.openFor(e); l != nil {
 			l.addRequest(r)
 			return
 		}
 	case "close":
-		if l := b.openFor(e.Connection, e.Path, name); l != nil {
+		key := handleOf(e)
+		if l := b.closing[key]; l != nil {
+			delete(b.closing, key)
 			l.addRequest(r)
+		} else if l := b.open[key]; l != nil {
 			if l.Kind == "listing" {
-				delete(b.open, openKey{e.Connection, e.Path, true})
+				delete(b.open, key)
 			}
-			return
+			l.addRequest(r)
 		}
 		return
 	case "realpath", "statvfs":
@@ -341,26 +337,28 @@ func (b *builder) operation(e events.Event) {
 	l.addRequest(r)
 }
 
-// openFor returns the open transfer or listing of path on conn that a
-// request named so belongs to, or nil.
-func (b *builder) openFor(conn uint64, path, request string) *Line {
-	listing := request == "readdir"
-	if request == "close" {
-		key := openKey{conn, path, false}
-		if l := b.closing[key]; l != nil {
-			delete(b.closing, key)
-			return l
-		}
-		if l := b.open[key]; l != nil {
-			return l
-		}
-		listing = true
+// opened records l as the line of the handle that e, an OPEN or OPENDIR,
+// returned, if it returned one.
+func (b *builder) opened(e events.Event, l *Line) {
+	if e.Reply != "SSH_FXP_HANDLE" || e.Handle == 0 {
+		return
 	}
-	return b.open[openKey{conn, path, listing}]
+	key := handleOf(e)
+	b.open[key] = l
+	delete(b.closing, key)
+}
+
+// openFor returns the open transfer or listing whose handle e, a request or
+// a fault on one, used, or nil.
+func (b *builder) openFor(e events.Event) *Line {
+	if e.Handle == 0 {
+		return nil
+	}
+	return b.open[handleOf(e)]
 }
 
 func (b *builder) transfer(e events.Event) {
-	key := openKey{e.Connection, e.Path, false}
+	key := handleOf(e)
 	t := e.Transfer
 	l := b.open[key]
 	delete(b.open, key)

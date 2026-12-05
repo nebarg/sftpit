@@ -128,7 +128,8 @@ const (
 
 // Event is one thing that happened in a run. Which fields are set depends
 // on its Kind; the events of a connection carry its Connection and, once
-// the client has logged in, its User.
+// the client has logged in, its User, and those of an SFTP session its
+// Session.
 type Event struct {
 	// ID numbers the run's events from 1, in the order they were recorded.
 	ID uint64 `json:"id"`
@@ -143,6 +144,13 @@ type Event struct {
 	Connection     uint64 `json:"connection,omitempty"`
 	User           string `json:"user,omitempty"`
 	KeyFingerprint string `json:"key_fingerprint,omitempty"`
+
+	// Session numbers the run's SFTP sessions from 1, so that the events of
+	// each of a connection's sessions can be told apart. Handle numbers a
+	// session's handles from 1: the handle an OPEN or OPENDIR returned, a
+	// request used, or a Transfer sums.
+	Session uint64 `json:"session,omitempty"`
+	Handle  uint64 `json:"handle,omitempty"`
 
 	// Remote is the address a connection came from, and Client the
 	// version its client announced as it logged in.

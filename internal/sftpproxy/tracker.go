@@ -65,7 +65,7 @@ type request struct {
 	target string
 
 	// handle is the open handle a request on a handle uses, if the proxy
-	// knows it.
+	// knows it, or the handle an OPEN or OPENDIR opened.
 	handle *handle
 
 	// upload is the cutoff on the handle a request uses or, for an OPEN, the
@@ -125,11 +125,15 @@ type tracker struct {
 	nextID  uint32
 	pending map[uint32]*request
 	handles map[string]*handle
+	opened  uint64
 }
 
 // handle is an open handle as the tracker knows it. Its fields are guarded
 // by the tracker's mu.
 type handle struct {
+	// number numbers the session's handles from 1, as events give them.
+	number uint64
+
 	path     string
 	rule     string
 	upload   *upload
@@ -356,11 +360,13 @@ func (t *tracker) complete(proxyID uint32, reply sftpwire.Packet) (*request, err
 			return nil, fmt.Errorf("sftpproxy: backend returned handle %q, which is already open", h.Handle)
 		}
 		open, file := req.packet.(*sftpwire.Open)
-		opened := &handle{path: req.path, rule: req.rule, upload: req.upload, partial: req.partial, download: req.download, stored: req.stored, file: file, faulted: req.action != nil, opened: time.Now()}
+		t.opened++
+		opened := &handle{number: t.opened, path: req.path, rule: req.rule, upload: req.upload, partial: req.partial, download: req.download, stored: req.stored, file: file, faulted: req.action != nil, opened: time.Now()}
 		if file {
 			opened.totals.Mode = mode(open.Flags)
 		}
 		t.handles[h.Handle] = opened
+		req.handle = opened
 	}
 	return req, nil
 }

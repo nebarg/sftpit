@@ -51,7 +51,7 @@ func (s *session) injected(req *request, level slog.Level, in injection) {
 	}
 	e := events.Event{Kind: events.FaultInjected, Request: in.request, Path: in.path, Target: in.target, Rule: req.rule, Fault: in.fault.Fault()}
 	if req.packet != nil {
-		e.RequestID = new(req.clientID)
+		e.RequestID, e.Handle = new(req.clientID), req.handleNumber()
 	}
 	if waits(req.action) {
 		s.mu.Lock()
@@ -83,7 +83,7 @@ func (s *session) ended(req *request, reason events.Reason) {
 	}
 	e := events.Event{Kind: events.FaultEnded, Rule: req.rule, Path: req.path, Reason: reason, Fault: &events.Fault{Type: FaultType(req.action)}}
 	if req.packet != nil {
-		e.Request, e.RequestID = operation(req.packet), new(req.clientID)
+		e.Request, e.RequestID, e.Handle = operation(req.packet), new(req.clientID), req.handleNumber()
 	}
 	s.record(e)
 }
@@ -120,6 +120,7 @@ func (s *session) recordOperation(req *request, reply sftpwire.Packet) {
 		Kind:         events.Operation,
 		Request:      operation(req.packet),
 		RequestID:    new(req.clientID),
+		Handle:       req.handleNumber(),
 		Path:         req.path,
 		Target:       req.target,
 		Reply:        name,
@@ -134,6 +135,15 @@ func (s *session) recordOperation(req *request, reply sftpwire.Packet) {
 		e.Rule = req.rule
 	}
 	s.record(e)
+}
+
+// handleNumber returns the number of the handle r uses or opened, or 0 if
+// there is none.
+func (r *request) handleNumber() uint64 {
+	if r.handle == nil {
+		return 0
+	}
+	return r.handle.number
 }
 
 // isFailure reports whether reply is a status other than success or end of
@@ -196,6 +206,6 @@ func (s *session) recordTransfer(h *handle, closed events.Closed) {
 	}
 	s.logger.Info("transfer", attrs...)
 	if s.record != nil {
-		s.record(events.Event{Kind: events.Transfer, Path: h.path, Rule: rule, Transfer: &t})
+		s.record(events.Event{Kind: events.Transfer, Handle: h.number, Path: h.path, Rule: rule, Transfer: &t})
 	}
 }
