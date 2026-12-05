@@ -85,6 +85,53 @@ func TestResetDeletesEvenADirectoryAClientLeftUnreadable(t *testing.T) {
 	}
 }
 
+func TestResetRestoresTheFilesRoot(t *testing.T) {
+	m, addr := startManager(t, Options{})
+	fresh, err := os.Stat(m.FilesDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ended := dialSFTP(t, addr)
+	past := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	if err := c.Chtimes("/", past, past); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	if err := c.Chmod("/", 0o755); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+
+	if _, err := m.Reset(t.Context()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	_ = testutil.Receive(t, ended)
+	info, err := os.Stat(m.FilesDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode() != fresh.Mode() || !info.ModTime().After(past) {
+		t.Errorf("after a reset the files' root has mode %v and time %v, want %v and a time after the change", info.Mode(), info.ModTime(), fresh.Mode())
+	}
+}
+
+func TestResetClearsAFilesRootAClientLeftUnreadable(t *testing.T) {
+	m, addr := startManager(t, Options{})
+	c, ended := dialSFTP(t, addr)
+	upload(t, c, "/a.csv", "a")
+	if err := c.Chmod("/", 0); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+
+	if _, err := m.Reset(t.Context()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	_ = testutil.Receive(t, ended)
+	if got := listTree(t, m.FilesDir()); got != nil {
+		t.Errorf("after a reset the files are %v, want none", got)
+	}
+	c, _ = dialSFTP(t, addr)
+	upload(t, c, "/b.csv", "b")
+}
+
 func TestEveryRunStartsWithItsFolders(t *testing.T) {
 	m, addr := startManager(t, Options{Folders: []config.Folder{{Path: "/upload"}, {Path: "/in/orders"}}})
 	for _, run := range []string{"the first run", "the run after a reset"} {

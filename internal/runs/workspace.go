@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 )
 
 // ErrSeedOverlapsWorkspace reports a seed directory that holds the
@@ -16,6 +17,10 @@ var ErrSeedOverlapsWorkspace = errors.New("the directory holds the workspace, so
 const (
 	identityDir = "identity"
 	filesDir    = "files"
+
+	// filesMode is the mode of FilesDir, which only sftpit's own user can
+	// reach.
+	filesMode = 0o700
 )
 
 // Workspace is a temporary directory that holds what sftpit makes while it
@@ -34,7 +39,7 @@ func NewWorkspace() (*Workspace, error) {
 	}
 	root, err := os.OpenRoot(dir)
 	if err == nil {
-		err = root.Mkdir(filesDir, 0o700)
+		err = root.Mkdir(filesDir, filesMode)
 		if err != nil {
 			root.Close()
 		}
@@ -56,8 +61,14 @@ func (w *Workspace) IdentityDir() string { return filepath.Join(w.dir, identityD
 // directory of the host's is served instead.
 func (w *Workspace) FilesDir() string { return filepath.Join(w.dir, filesDir) }
 
-// clearFiles deletes everything in FilesDir.
+// clearFiles deletes everything in FilesDir, and gives FilesDir back its
+// own mode and a fresh time, which clients can change, since it is the root
+// of their files. It keeps FilesDir itself, which the run's backend holds
+// open.
 func (w *Workspace) clearFiles() error {
+	if err := w.root.Chmod(filesDir, filesMode); err != nil {
+		return fmt.Errorf("runs: clear the files: %w", err)
+	}
 	entries, err := fs.ReadDir(w.root.FS(), filesDir)
 	if err != nil {
 		return fmt.Errorf("runs: clear the files: %w", err)
@@ -66,6 +77,10 @@ func (w *Workspace) clearFiles() error {
 		if err := removeAll(w.root, path.Join(filesDir, e.Name())); err != nil {
 			return fmt.Errorf("runs: clear the files: %w", err)
 		}
+	}
+	now := time.Now()
+	if err := w.root.Chtimes(filesDir, now, now); err != nil {
+		return fmt.Errorf("runs: clear the files: %w", err)
 	}
 	return nil
 }
