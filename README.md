@@ -459,7 +459,7 @@ sftpit also refuses to start if the upstream server is sftpit itself.
 <details>
 <summary><b>How sessions pass through</b></summary>
 
-- sftpit connects to the upstream server once when it starts, to check its host key and the login. If either fails, sftpit does not start. In Docker Compose, a staging server in the same project must be listening first: give it a healthcheck, and list it under the sftpit service's `depends_on` with `condition: service_healthy`.
+- sftpit connects to the upstream server once when it starts, to check its host key, the login and that it serves SFTP version 3. If any of these fails, sftpit does not start. In Docker Compose, a staging server in the same project must be listening first: give it a healthcheck, and list it under the sftpit service's `depends_on` with `condition: service_healthy`.
 - Each client session then opens a session of its own on the upstream server. If the upstream server refuses it or ends it, the client's session ends, and the dashboard's activity shows "Upstream session failed" with the reason.
 - Clients log in to sftpit as sftpit's own users, `test` with the password `test` by default. Every session logs in to the upstream server as the one account, so every user sees that account's files. A user's `home` and folders cannot be used.
 - Every session comes from sftpit's address and logs in as the same account. A server that limits how many connections log in at once, such as OpenSSH with its default `MaxStartups`, may refuse some when many clients connect together.

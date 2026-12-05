@@ -15,11 +15,17 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/nebarg/sftpit/internal/sftpwire"
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
-// timeout bounds connecting, logging in and starting SFTP.
+// timeout bounds connecting, logging in and starting SFTP, and Connect's
+// negotiation of SFTP.
 const timeout = 15 * time.Second
+
+// maxVersionLength bounds the server's VERSION packet, as sftpproxy bounds
+// every packet the server sends.
+const maxVersionLength = 256 * 1024
 
 // Config says which server to connect to and how.
 type Config struct {
@@ -70,7 +76,8 @@ type Upstream struct {
 }
 
 // Connect checks that the server described by cfg offers a trusted host
-// key, accepts the login and serves SFTP, and returns it for Open.
+// key, accepts the login and negotiates SFTP version 3, and returns it for
+// Open.
 func Connect(ctx context.Context, cfg Config) (*Upstream, error) {
 	if _, _, err := net.SplitHostPort(cfg.Address); err != nil {
 		return nil, fmt.Errorf("upstream: address %q: %w", cfg.Address, err)
@@ -102,8 +109,12 @@ func Connect(ctx context.Context, cfg Config) (*Upstream, error) {
 			return nil, err
 		}
 		u.hostKey, u.algorithms = key, algorithms
-		if err := channel.Close(); err != nil {
-			return nil, fmt.Errorf("upstream: close the connection to %s: %w", cfg.Address, err)
+		err = negotiate(ctx, channel, cfg.Address)
+		if closeErr := channel.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("upstream: close the connection to %s: %w", cfg.Address, closeErr)
+		}
+		if err != nil {
+			return nil, err
 		}
 		return u, nil
 	}
@@ -199,6 +210,43 @@ type channel struct {
 func (c *channel) Close() error {
 	if err := c.client.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
+	}
+	return nil
+}
+
+// negotiate checks, within timeout, that channel answers an SFTP INIT
+// with VERSION 3, as sftpproxy will ask of every session. It closes channel
+// if it runs out of time.
+func negotiate(ctx context.Context, channel io.ReadWriteCloser, address string) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout,
+		fmt.Errorf("upstream: %s did not answer SFTP's INIT within %v", address, timeout))
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { channel.Close() })
+	defer stop()
+	err := exchangeVersions(channel)
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil:
+		return fmt.Errorf("upstream: start SFTP on %s: %w", address, err)
+	}
+	return nil
+}
+
+func exchangeVersions(channel io.ReadWriter) error {
+	if _, err := channel.Write(sftpwire.AppendInit(nil, sftpwire.Init{Version: 3})); err != nil {
+		return fmt.Errorf("write INIT: %w", err)
+	}
+	b, err := sftpwire.ReadPacket(channel, maxVersionLength)
+	if err != nil {
+		return fmt.Errorf("read VERSION: %w", err)
+	}
+	v, err := sftpwire.DecodeVersion(b)
+	switch {
+	case err != nil:
+		return err
+	case v.Version != 3:
+		return fmt.Errorf("the server speaks SFTP version %d, not 3", v.Version)
 	}
 	return nil
 }

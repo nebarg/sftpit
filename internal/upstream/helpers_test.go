@@ -97,7 +97,7 @@ func startKeyboardInteractiveServer(t *testing.T) string {
 			}
 			return nil, nil
 		},
-	}, 0)
+	}, nil)
 }
 
 // startLegacyServer starts an SFTP server that offers only the key
@@ -107,15 +107,9 @@ func startKeyboardInteractiveServer(t *testing.T) string {
 func startLegacyServer(t *testing.T) string {
 	t.Helper()
 	insecure := ssh.InsecureAlgorithms()
-	return startSSHServer(t, &ssh.ServerConfig{
-		Config: ssh.Config{KeyExchanges: insecure.KeyExchanges, Ciphers: insecure.Ciphers, MACs: insecure.MACs},
-		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			if string(password) != testPassword {
-				return nil, errors.New("wrong password")
-			}
-			return nil, nil
-		},
-	}, 0)
+	cfg := passwordLogin()
+	cfg.Config = ssh.Config{KeyExchanges: insecure.KeyExchanges, Ciphers: insecure.Ciphers, MACs: insecure.MACs}
+	return startSSHServer(t, cfg, nil)
 }
 
 // startNoisyServer starts an SFTP server, which testUser logs in to with
@@ -123,39 +117,53 @@ func startLegacyServer(t *testing.T) string {
 // before it serves SFTP, and returns its address.
 func startNoisyServer(t *testing.T, size int) string {
 	t.Helper()
-	return startSSHServer(t, &ssh.ServerConfig{
+	handler := sftp.InMemHandler()
+	return startSSHServer(t, passwordLogin(), func(channel ssh.Channel) {
+		if _, err := channel.Stderr().Write(make([]byte, size)); err == nil {
+			_ = inMemorySFTP(handler)(context.Background(), nil, channel)
+		}
+	})
+}
+
+// passwordLogin returns the configuration of a server that testUser logs
+// in to with testPassword.
+func passwordLogin() *ssh.ServerConfig {
+	return &ssh.ServerConfig{
 		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if string(password) != testPassword {
 				return nil, errors.New("wrong password")
 			}
 			return nil, nil
 		},
-	}, size)
+	}
 }
 
-// startSSHServer starts an SFTP server with an in-memory file system and
-// the first of hostKeys, which logs users in as cfg says and writes stderr
-// bytes to the stderr of each SFTP session before it serves SFTP, and
-// returns its address.
-func startSSHServer(t *testing.T, cfg *ssh.ServerConfig, stderr int) string {
+// startSSHServer starts an SSH server with the first of hostKeys, which
+// logs users in as cfg says and runs subsystem on the channel of each sftp
+// subsystem it starts, and returns its address. A nil subsystem serves SFTP
+// from an in-memory file system.
+func startSSHServer(t *testing.T, cfg *ssh.ServerConfig, subsystem func(ssh.Channel)) string {
 	t.Helper()
 	cfg.AddHostKey(hostKeys[0])
+	if subsystem == nil {
+		handler := sftp.InMemHandler()
+		subsystem = func(channel ssh.Channel) { _ = inMemorySFTP(handler)(context.Background(), nil, channel) }
+	}
 	ln := listen(t)
 	t.Cleanup(func() { ln.Close() })
-	handler := sftp.InMemHandler()
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go serveSSH(conn, cfg, handler, stderr)
+			go serveSSH(conn, cfg, subsystem)
 		}
 	}()
 	return ln.Addr().String()
 }
 
-func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers, stderr int) {
+func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, subsystem func(ssh.Channel)) {
 	defer conn.Close()
 	_, channels, requests, err := ssh.NewServerConn(conn, cfg)
 	if err != nil {
@@ -171,11 +179,7 @@ func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers, stder
 			for req := range channelRequests {
 				isSubsystem := req.Type == "subsystem"
 				if err := req.Reply(isSubsystem, nil); err == nil && isSubsystem {
-					go func() {
-						if _, err := channel.Stderr().Write(make([]byte, stderr)); err == nil {
-							_ = inMemorySFTP(handler)(context.Background(), nil, channel)
-						}
-					}()
+					go subsystem(channel)
 				}
 			}
 		}()

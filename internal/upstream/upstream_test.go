@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/nebarg/sftpit/internal/sftpwire"
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/testutil"
 	"github.com/nebarg/sftpit/internal/upstream"
@@ -268,6 +269,68 @@ func TestConnectStopsWhenCancelled(t *testing.T) {
 	}()
 	if err := testutil.Receive(t, done); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Connect returned %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestConnectRefusesAServerThatDoesNotNegotiateSFTP(t *testing.T) {
+	tests := []struct {
+		name      string
+		subsystem func(ssh.Channel)
+		want      string
+	}{
+		{"one whose subsystem exits at once", func(channel ssh.Channel) { channel.Close() }, "EOF"},
+		{"one that speaks another version", func(channel ssh.Channel) {
+			if _, err := sftpwire.ReadPacket(channel, 1024); err == nil {
+				_, _ = channel.Write(sftpwire.AppendVersion(nil, sftpwire.Version{Version: 6}))
+			}
+		}, "speaks SFTP version 6, not 3"},
+		{"one that answers with something other than VERSION", func(channel ssh.Channel) {
+			if _, err := sftpwire.ReadPacket(channel, 1024); err == nil {
+				_, _ = channel.Write(sftpwire.AppendPacket(nil, 0, &sftpwire.StatusReply{Code: sftpwire.StatusFailure}))
+			}
+		}, "SSH_FXP_STATUS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			addr := startSSHServer(t, passwordLogin(), tt.subsystem)
+			_, err := upstream.Connect(t.Context(), upstream.Config{
+				Address:  addr,
+				User:     testUser,
+				Password: testPassword,
+				HostKey:  ssh.FingerprintSHA256(hostKeys[0].PublicKey()),
+			})
+			if want := "upstream: start SFTP on " + addr; err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Connect returned %v, want an error that says %q and %q", err, want, tt.want)
+			}
+		})
+	}
+}
+
+func TestConnectStopsWaitingForTheServersVersionWhenCancelled(t *testing.T) {
+	initSent := make(chan struct{}, 1)
+	addr := startSSHServer(t, passwordLogin(), func(channel ssh.Channel) {
+		if _, err := sftpwire.ReadPacket(channel, 1024); err == nil {
+			initSent <- struct{}{}
+			_, _ = io.Copy(io.Discard, channel)
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := upstream.Connect(ctx, upstream.Config{
+			Address:  addr,
+			User:     testUser,
+			Password: testPassword,
+			HostKey:  ssh.FingerprintSHA256(hostKeys[0].PublicKey()),
+		})
+		done <- err
+	}()
+	testutil.Receive(t, initSent)
+	cancel()
+	if err := testutil.Receive(t, done); !errors.Is(err, context.Canceled) {
+		t.Errorf("Connect returned %v, want context.Canceled", err)
 	}
 }
 
