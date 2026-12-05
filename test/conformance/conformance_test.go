@@ -256,6 +256,25 @@ var scripts = map[string][]step{
 			{"posix-rename a missing file", req(&sftpwire.PosixRename{OldPath: "missing", NewPath: "x"})},
 		},
 	),
+	"a handle after a rename and replace": concat(
+		file("a.txt", "abc"),
+		[]step{
+			{"open", open("a.txt", rd|wr)},
+			{"rename", req(&sftpwire.Rename{OldPath: "a.txt", NewPath: "b.txt"})},
+			{"create the replacement", open("a.txt", create)},
+			{"write the replacement", write("create the replacement", 0, "123456")},
+			{"close the replacement", closeHandle("create the replacement")},
+			{"fstat", fstat("open")},
+			{"fsetstat the size", fsetstat("open", size(1))},
+			{"fsetstat the permissions", fsetstat("open", perms(0o600))},
+			{"fsetstat the times", fsetstat("open", stamped)},
+			{"fstat after fsetstat", fstat("open")},
+			{"read", read("open", 0, 10)},
+			{"close", closeHandle("open")},
+			{"stat the renamed file", req(&sftpwire.Stat{Path: "b.txt"})},
+			{"stat the replacement", req(&sftpwire.Stat{Path: "a.txt"})},
+		},
+	),
 	// A difference that leaves different files has a script of its own, so
 	// that the files of the others can still be compared.
 	"replacing an empty directory": {

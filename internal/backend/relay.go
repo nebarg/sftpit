@@ -55,19 +55,23 @@ func writePacket(w io.Writer, body []byte) error {
 // serves a request by how its handle was opened rather than by what it
 // asks, so it would serve a READ on a handle open only for writing by
 // writing the read buffer to the file, and a WRITE on one open only for
-// reading with the file's data. The guard also gives the handler the
-// permissions that pkg/sftp loses from an OPEN or MKDIR.
+// reading with the file's data. It serves FSTAT and FSETSTAT on a file
+// handle itself, through the open file, where pkg/sftp would use the path
+// the file was opened at, which a rename can give to another file. The
+// guard also gives the handler the permissions that pkg/sftp loses from an
+// OPEN or MKDIR.
 type guard struct {
 	handles map[string]handleKind
 	handler *handler
 }
 
 // handleKind is what a handle was opened as, which decides the requests it
-// can serve.
+// can serve, and for a file handle the open file.
 type handleKind struct {
 	dir      bool
 	readable bool
 	writable bool
+	file     *file
 }
 
 // serve answers request itself if its handle cannot serve it, and otherwise
@@ -92,9 +96,17 @@ func (g *guard) serve(request []byte, forward func([]byte) ([]byte, error)) ([]b
 		g.handler.perm = requestedPerm(p.Attrs, 0o666)
 	case *sftpwire.Mkdir:
 		g.handler.perm = requestedPerm(p.Attrs, 0o777)
+	case *sftpwire.FStat:
+		if f := g.handles[p.Handle].file; f != nil {
+			attrs, err := f.fstat()
+			if err != nil {
+				return statusPacket(id, statusCode(err)), nil
+			}
+			return sftpwire.AppendPacket(nil, id, &sftpwire.AttrsReply{Attrs: attrs})[4:], nil
+		}
 	case *sftpwire.FSetStat:
-		if kind, open := g.handles[p.Handle]; open && !kind.writable && p.Attrs.Flags&sftpwire.AttrSize != 0 {
-			return g.setStatReadOnly(id, p, forward)
+		if kind := g.handles[p.Handle]; kind.file != nil {
+			return statusPacket(id, statusCode(g.handler.fsetstat(kind.file, kind.writable, p.Attrs))), nil
 		}
 	}
 	reply, err := forward(request)
@@ -102,25 +114,6 @@ func (g *guard) serve(request []byte, forward func([]byte) ([]byte, error)) ([]b
 		g.observe(p, reply)
 	}
 	return reply, err
-}
-
-// setStatReadOnly serves p, an FSETSTAT that sets the size through a handle
-// open only for reading. pkg/sftp would truncate the file by its path,
-// whatever the handle allows. OpenSSH's ftruncate on the handle's descriptor
-// fails with EINVAL instead, which it answers with SSH_FX_BAD_MESSAGE unless
-// setting another attribute fails after it, and it still sets the others.
-func (g *guard) setStatReadOnly(id uint32, p *sftpwire.FSetStat, forward func([]byte) ([]byte, error)) ([]byte, error) {
-	p.Attrs.Flags &^= sftpwire.AttrSize
-	reply, err := forward(sftpwire.AppendPacket(nil, id, p)[4:])
-	if err != nil {
-		return nil, err
-	}
-	if _, r, err := sftpwire.DecodeReply(reply); err == nil {
-		if st, ok := r.(*sftpwire.StatusReply); ok && st.Code == sftpwire.StatusOK {
-			return statusPacket(id, sftpwire.StatusBadMessage), nil
-		}
-	}
-	return reply, nil
 }
 
 // requestedPerm returns the permissions attrs ask for a new file or
@@ -192,7 +185,8 @@ func (g *guard) observe(p sftpwire.Packet, reply []byte) {
 		delete(g.handles, p.Handle)
 		return
 	case *sftpwire.Open:
-		kind = handleKind{readable: p.Flags&sftpwire.OpenRead != 0, writable: p.Flags&sftpwire.OpenWrite != 0}
+		kind = handleKind{readable: p.Flags&sftpwire.OpenRead != 0, writable: p.Flags&sftpwire.OpenWrite != 0, file: g.handler.opened}
+		g.handler.opened = nil
 	case *sftpwire.OpenDir:
 		kind = handleKind{dir: true}
 	default:

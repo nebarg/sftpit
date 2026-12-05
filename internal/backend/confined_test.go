@@ -220,6 +220,12 @@ func TestConfinedSessionCannotChangeItsDirectory(t *testing.T) {
 	assertStatus(t, c.Rename("/upload/a.txt", "/a.txt"), sftpwire.StatusPermissionDenied)
 	assertStatus(t, c.PosixRename("/upload/a.txt", "/a.txt"), sftpwire.StatusPermissionDenied)
 	assertStatus(t, c.Chmod("/", 0o777), sftpwire.StatusPermissionDenied)
+	opened, err := c.Open("/")
+	if err != nil {
+		t.Fatalf("Open(/): %v", err)
+	}
+	assertStatus(t, opened.Chmod(0o777), sftpwire.StatusPermissionDenied)
+	opened.Close()
 	assertMissing(t, filepath.Join(home, "new.txt"))
 	assertMissing(t, filepath.Join(home, "new"))
 	assertMissing(t, filepath.Join(home, "a.txt"))

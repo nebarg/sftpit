@@ -240,3 +240,13 @@ func skipUnlessCaseSensitive(t *testing.T) {
 		t.Skip("the host volume ignores case, so names that differ only in case are one file")
 	}
 }
+
+// truncateThroughHandle sets the size of the file at name with an FSETSTAT
+// on a handle open for writing.
+func truncateThroughHandle(c *sftp.Client, name string, size int64) error {
+	f, err := c.OpenFile(name, os.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Truncate(size), f.Close())
+}

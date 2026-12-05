@@ -69,6 +69,18 @@ func TestLimitsRefuseRequestsThatWouldPassThem(t *testing.T) {
 			path:    "/c", limit: "max_total_bytes", max: 25,
 		},
 		{
+			name:    "a truncate through a handle past max_file_bytes",
+			files:   map[string]string{"a": ""},
+			request: func(c *sftp.Client) error { return truncateThroughHandle(c, "/a", 11) },
+			path:    "/a", limit: "max_file_bytes", max: 10,
+		},
+		{
+			name:    "a truncate through a handle past max_total_bytes",
+			files:   full,
+			request: func(c *sftp.Client) error { return truncateThroughHandle(c, "/c", 6) },
+			path:    "/c", limit: "max_total_bytes", max: 25,
+		},
+		{
 			name:    "a write whose end overflows",
 			files:   map[string]string{"a": ""},
 			request: func(c *sftp.Client) error { return writeAt(c, "/a", "01", math.MaxInt64-1, 0) },
@@ -153,6 +165,9 @@ func TestLimitsAllowRequestsUpToThem(t *testing.T) {
 		{"an open with create of a file there already", func() error { return writeAt(c, "/a", "cd", 0, os.O_CREATE) }},
 		{"a truncate that frees bytes, and growth into them", func() error {
 			return errors.Join(c.Truncate("/c", 0), c.Truncate("/c", 5))
+		}},
+		{"a truncate through a handle that frees bytes, and growth into them", func() error {
+			return errors.Join(truncateThroughHandle(c, "/c", 0), truncateThroughHandle(c, "/c", 5))
 		}},
 		{"a remove that frees a file, and a new file in its place", func() error {
 			return errors.Join(c.Remove("/b"), writeAt(c, "/e", "0123456789", 0, os.O_CREATE))

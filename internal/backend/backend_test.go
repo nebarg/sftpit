@@ -410,6 +410,44 @@ func TestExclusiveCreateRefusesAnExistingFile(t *testing.T) {
 	assertStatus(t, err, sftpwire.StatusFailure)
 }
 
+func TestAHandleKeepsItsFileAfterARenameAndReplace(t *testing.T) {
+	dir, e := newBackend(t)
+	writeTree(t, dir, map[string]string{"a.txt": "abc"})
+	s := startRaw(t, e)
+	handle := s.handle(&sftpwire.Open{Path: "/a.txt", Flags: sftpwire.OpenRead | sftpwire.OpenWrite})
+	s.wantStatus(&sftpwire.Rename{OldPath: "/a.txt", NewPath: "/b.txt"}, sftpwire.StatusOK)
+	writeHostFile(t, filepath.Join(dir, "a.txt"), "123456")
+
+	reply, ok := s.send(&sftpwire.FStat{Handle: handle}).(*sftpwire.AttrsReply)
+	if !ok || reply.Attrs.Size != 3 {
+		t.Fatalf("FSTAT reply %#v, want the attrs of the three-byte file the handle opened", reply)
+	}
+
+	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	s.wantStatus(&sftpwire.FSetStat{Handle: handle, Attrs: sftpwire.Attrs{
+		Flags: sftpwire.AttrSize | sftpwire.AttrPermissions | sftpwire.AttrACModTime,
+		Size:  1, Permissions: 0o600, ATime: uint32(stamp.Unix()), MTime: uint32(stamp.Unix()),
+	}}, sftpwire.StatusOK)
+	s.wantStatus(&sftpwire.Close{Handle: handle}, sftpwire.StatusOK)
+
+	assertFile(t, filepath.Join(dir, "b.txt"), "a")
+	assertFile(t, filepath.Join(dir, "a.txt"), "123456")
+	renamed, err := os.Stat(filepath.Join(dir, "b.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Mode().Perm() != 0o600 || !renamed.ModTime().Equal(stamp) {
+		t.Errorf("the renamed file has mode %v and mtime %v, want 0600 and %v", renamed.Mode().Perm(), renamed.ModTime(), stamp)
+	}
+	replacement, err := os.Stat(filepath.Join(dir, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Mode().Perm() == 0o600 || replacement.ModTime().Equal(stamp) {
+		t.Errorf("the FSETSTAT changed the replacement at the old name: mode %v, mtime %v", replacement.Mode().Perm(), replacement.ModTime())
+	}
+}
+
 func TestSetstat(t *testing.T) {
 	dir, e := newBackend(t)
 	c := newClient(t, e, "/")

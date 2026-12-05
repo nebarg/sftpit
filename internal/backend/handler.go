@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+
+	"github.com/nebarg/sftpit/internal/sftpwire"
 )
 
 // handler implements pkg/sftp's request handlers on top of a root. pkg/sftp
@@ -37,6 +39,11 @@ type handler struct {
 	// The relay sets it before passing such a request on, and passes one
 	// request at a time.
 	perm os.FileMode
+
+	// opened is the file the OPEN being served opened, which the relay
+	// takes with its handle. pkg/sftp would serve FSTAT and FSETSTAT on the
+	// path the file was opened at, which can name another file by then.
+	opened *file
 }
 
 // pkg/sftp finds the optional interfaces by type assertion and falls back
@@ -55,7 +62,8 @@ func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &file{f: f, usage: h.usage}, nil
+	h.opened = &file{f: f, usage: h.usage, name: r.Filepath}
+	return h.opened, nil
 }
 
 func (h *handler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
@@ -115,10 +123,8 @@ func (h *handler) openFile(r *sftp.Request) (*file, error) {
 			return nil, statusError(err)
 		}
 	}
-	if !pflags.Write {
-		return &file{f: f, usage: h.usage}, nil
-	}
-	return &file{f: f, usage: h.usage, appending: pflags.Append, name: r.Filepath}, nil
+	h.opened = &file{f: f, usage: h.usage, name: r.Filepath, appending: pflags.Write && pflags.Append}
+	return h.opened, nil
 }
 
 // open opens the file at the virtual path name with flag, creating it with
@@ -263,6 +269,13 @@ func (h *handler) chown(name string, uid, gid uint32) error {
 	if err != nil {
 		return err
 	}
+	return keepsOwner(info, uid, gid)
+}
+
+// keepsOwner accepts a change of the owner and group of the file info
+// describes to uid and gid only when it changes neither, as chown(2) does
+// for a user who is not root.
+func keepsOwner(info fs.FileInfo, uid, gid uint32) error {
 	if owner, group, ok := ownerOf(info); ok && owner == uid && group == gid {
 		return nil
 	}
@@ -430,11 +443,12 @@ type file struct {
 	f     *os.File
 	usage *usage
 
-	// appending and name are set for a handle that can write: whether it
-	// was opened for appending, and the virtual path it was opened at.
-	// Writes through other handles never reach the handler.
+	// name is the virtual path the file was opened at, which may name
+	// another file by now.
+	name string
+
+	// appending is set for a handle opened to write by appending.
 	appending bool
-	name      string
 }
 
 func (f *file) ReadAt(p []byte, off int64) (int, error) {
@@ -466,10 +480,124 @@ func (f *file) WriteAt(p []byte, off int64) (int, error) {
 	return n, statusError(err)
 }
 
+// fstat describes the open file, as OpenSSH's sftp-server answers FSTAT.
+func (f *file) fstat() (sftpwire.Attrs, error) {
+	info, err := f.f.Stat()
+	if err != nil {
+		return sftpwire.Attrs{}, statusError(err)
+	}
+	return attrsOf(info), nil
+}
+
+// fsetstat applies attrs to the file open as f, through its descriptor, as
+// OpenSSH's sftp-server serves FSETSTAT, and like setstat attempts every
+// attribute even after a failure, reporting the last failure. A handle that
+// cannot write cannot set the size: OpenSSH's ftruncate fails with EINVAL,
+// which it answers with SSH_FX_BAD_MESSAGE. The locked home, opened as a
+// file, is not the session's to change.
+func (h *handler) fsetstat(f *file, writable bool, attrs sftpwire.Attrs) error {
+	if h.lockedHome && f.name == "/" {
+		return errPermissionDenied
+	}
+	var err error
+	if attrs.Flags&sftpwire.AttrSize != 0 {
+		if !writable {
+			err = errBadMessage
+		} else if truncErr := f.truncate(int64(attrs.Size)); truncErr != nil {
+			err = truncErr
+		}
+	}
+	if attrs.Flags&sftpwire.AttrPermissions != 0 {
+		if chmodErr := f.f.Chmod(permissions(attrs.Permissions)); chmodErr != nil {
+			err = chmodErr
+		}
+	}
+	if attrs.Flags&sftpwire.AttrACModTime != 0 {
+		if timesErr := f.setTimes(attrs.ATime, attrs.MTime); timesErr != nil {
+			err = timesErr
+		}
+	}
+	if attrs.Flags&sftpwire.AttrUIDGID != 0 {
+		if chownErr := f.chown(attrs.UID, attrs.GID); chownErr != nil {
+			err = chownErr
+		}
+	}
+	return statusError(err)
+}
+
+// truncate sets the size of the open file, unless that would take the files
+// past a limit. A file removed or replaced while the handle kept it open no
+// longer counts.
+func (f *file) truncate(size int64) error {
+	defer f.usage.lock()()
+	info, err := f.f.Stat()
+	if err != nil {
+		return err
+	}
+	if limit := f.usage.limitOnGrowth(info.Size(), size); limit != nil {
+		return f.usage.refuse(f.name, limit)
+	}
+	if err := f.f.Truncate(size); err != nil {
+		return err
+	}
+	if linked(info) {
+		f.usage.grew(size - info.Size())
+	}
+	return nil
+}
+
+// setTimes sets the open file's access and modification times, in seconds
+// since the epoch, as futimes(2) does.
+func (f *file) setTimes(atime, mtime uint32) error {
+	conn, err := f.f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	times := []syscall.Timeval{
+		syscall.NsecToTimeval(time.Unix(int64(atime), 0).UnixNano()),
+		syscall.NsecToTimeval(time.Unix(int64(mtime), 0).UnixNano()),
+	}
+	var timesErr error
+	if err := conn.Control(func(fd uintptr) { timesErr = syscall.Futimes(int(fd), times) }); err != nil {
+		return err
+	}
+	return timesErr
+}
+
+// chown accepts a change of the open file's owner and group only when it
+// changes neither, as the handler's chown does by name.
+func (f *file) chown(uid, gid uint32) error {
+	info, err := f.f.Stat()
+	if err != nil {
+		return err
+	}
+	return keepsOwner(info, uid, gid)
+}
+
 func (f *file) Close() error {
 	err := f.f.Close()
 	f.usage.closeHandle()
 	return statusError(err)
+}
+
+// attrsOf describes info as pkg/sftp does in its replies to STAT: the mode
+// with the file type bits, the owner, and the modification time as both
+// times.
+func attrsOf(info fs.FileInfo) sftpwire.Attrs {
+	mtime := uint32(info.ModTime().Unix())
+	a := sftpwire.Attrs{
+		Flags:       sftpwire.AttrSize | sftpwire.AttrPermissions | sftpwire.AttrACModTime,
+		Size:        uint64(info.Size()),
+		Permissions: uint32(info.Mode().Perm()),
+		ATime:       mtime,
+		MTime:       mtime,
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		a.Flags |= sftpwire.AttrUIDGID
+		a.UID, a.GID = st.Uid, st.Gid
+		a.Permissions = uint32(st.Mode) //nolint:unconvert // Mode is a uint16 on macOS.
+	}
+	return a
 }
 
 // ownerOf returns the user and group IDs that own the file info describes.

@@ -59,3 +59,15 @@ func statusError(err error) error {
 	}
 	return errFailure
 }
+
+// statusCode returns the code of the status OpenSSH's sftp-server sends for
+// err, or SSH_FX_OK for nil.
+func statusCode(err error) sftpwire.StatusCode {
+	if err == nil {
+		return sftpwire.StatusOK
+	}
+	if s, ok := errors.AsType[*status](statusError(err)); ok {
+		return s.code
+	}
+	return sftpwire.StatusFailure
+}
