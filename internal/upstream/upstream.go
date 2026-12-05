@@ -216,6 +216,14 @@ func startSFTP(client *ssh.Client, address string) (io.ReadWriteCloser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("upstream: session on %s: %w", address, err)
 	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		return nil, fmt.Errorf("upstream: session on %s: %w", address, err)
+	}
+	// What the server writes to stderr takes up the channel's window until
+	// it is read, and once that is full, SFTP replies cannot arrive. The
+	// copy ends with the channel.
+	go func() { _, _ = io.Copy(io.Discard, stderr) }()
 	if err := session.RequestSubsystem("sftp"); err != nil {
 		return nil, fmt.Errorf("upstream: start SFTP on %s: %w", address, err)
 	}

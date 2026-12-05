@@ -97,7 +97,7 @@ func startKeyboardInteractiveServer(t *testing.T) string {
 			}
 			return nil, nil
 		},
-	})
+	}, 0)
 }
 
 // startLegacyServer starts an SFTP server that offers only the key
@@ -115,13 +115,29 @@ func startLegacyServer(t *testing.T) string {
 			}
 			return nil, nil
 		},
-	})
+	}, 0)
+}
+
+// startNoisyServer starts an SFTP server, which testUser logs in to with
+// testPassword, that writes size bytes to the stderr of each SFTP session
+// before it serves SFTP, and returns its address.
+func startNoisyServer(t *testing.T, size int) string {
+	t.Helper()
+	return startSSHServer(t, &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != testPassword {
+				return nil, errors.New("wrong password")
+			}
+			return nil, nil
+		},
+	}, size)
 }
 
 // startSSHServer starts an SFTP server with an in-memory file system and
-// the first of hostKeys, which logs users in as cfg says, and returns its
-// address.
-func startSSHServer(t *testing.T, cfg *ssh.ServerConfig) string {
+// the first of hostKeys, which logs users in as cfg says and writes stderr
+// bytes to the stderr of each SFTP session before it serves SFTP, and
+// returns its address.
+func startSSHServer(t *testing.T, cfg *ssh.ServerConfig, stderr int) string {
 	t.Helper()
 	cfg.AddHostKey(hostKeys[0])
 	ln := listen(t)
@@ -133,13 +149,13 @@ func startSSHServer(t *testing.T, cfg *ssh.ServerConfig) string {
 			if err != nil {
 				return
 			}
-			go serveSSH(conn, cfg, handler)
+			go serveSSH(conn, cfg, handler, stderr)
 		}
 	}()
 	return ln.Addr().String()
 }
 
-func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers) {
+func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers, stderr int) {
 	defer conn.Close()
 	_, channels, requests, err := ssh.NewServerConn(conn, cfg)
 	if err != nil {
@@ -155,7 +171,11 @@ func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, handler sftp.Handlers) {
 			for req := range channelRequests {
 				isSubsystem := req.Type == "subsystem"
 				if err := req.Reply(isSubsystem, nil); err == nil && isSubsystem {
-					go func() { _ = inMemorySFTP(handler)(context.Background(), nil, channel) }()
+					go func() {
+						if _, err := channel.Stderr().Write(make([]byte, stderr)); err == nil {
+							_ = inMemorySFTP(handler)(context.Background(), nil, channel)
+						}
+					}()
 				}
 			}
 		}()

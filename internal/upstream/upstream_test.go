@@ -355,6 +355,40 @@ func TestClosingAnOpenedChannelEndsItsConnection(t *testing.T) {
 	}
 }
 
+func TestAnOpenedChannelServesSFTPWhileTheServerWritesToStderr(t *testing.T) {
+	// More than the channel's window, which unread stderr would use up.
+	addr := startNoisyServer(t, 8<<20)
+	u := connect(t, upstream.Config{
+		Address:  addr,
+		User:     testUser,
+		Password: testPassword,
+		HostKey:  ssh.FingerprintSHA256(hostKeys[0].PublicKey()),
+	})
+	channel, err := u.Open(t.Context())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer channel.Close()
+
+	served := make(chan error, 1)
+	go func() {
+		client, err := sftp.NewClientPipe(channel, channel)
+		if err == nil {
+			_, err = client.Getwd()
+			client.Close()
+		}
+		served <- err
+	}()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("SFTP failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("SFTP got no reply while the server wrote to stderr")
+	}
+}
+
 func TestReadKeyRefusesAKeyThatNeedsAPassphrase(t *testing.T) {
 	dir := t.TempDir()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
