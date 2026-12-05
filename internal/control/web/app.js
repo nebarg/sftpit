@@ -743,7 +743,8 @@ function showExamples() {
 
 // --- Start ---
 
-async function start() {
+// bindControls sets up the page's controls, once.
+function bindControls() {
   keepNumbers(document);
   $("add-form").addEventListener("submit", addPreset);
   setUpOptions($("add-form"));
@@ -772,6 +773,10 @@ async function start() {
   $("release").addEventListener("click", () => send("POST", "/api/release").catch(showError));
   show($("files-lead"), "The files clients see. Start again turns every fault off, deletes what clients wrote and restores the starting files.");
   showExamples();
+}
+
+// start loads what the page shows, trying again until the server answers.
+async function start() {
   try {
     [state.server, state.catalogue] = await Promise.all([get("/api/server"), get("/api/presets")]);
   } catch (err) {
@@ -787,4 +792,5 @@ async function start() {
   setInterval(poll, pollInterval);
 }
 
+bindControls();
 start();
