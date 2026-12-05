@@ -166,9 +166,9 @@ type Options struct {
 	SFTPListen string
 	HTTPListen string
 
-	// LegacyAlgorithms turns on the older algorithms when true, whatever
-	// the configuration says. It cannot turn them off.
-	LegacyAlgorithms bool
+	// LegacyAlgorithms, if not nil, turns the older algorithms on or off,
+	// whatever the configuration says.
+	LegacyAlgorithms *bool
 
 	// ControlHosts are host names the control API answers to besides
 	// localhost and loopback addresses.
@@ -373,7 +373,10 @@ func read(opts Options) (*reading, error) {
 		SFTPListen: cmp.Or(opts.SFTPListen, f.Server.SFTPListen, sftpListen),
 		HTTPListen: cmp.Or(opts.HTTPListen, f.Server.HTTPListen, httpListen),
 
-		LegacyAlgorithms: opts.LegacyAlgorithms || f.Server.LegacyAlgorithms,
+		LegacyAlgorithms: f.Server.LegacyAlgorithms,
+	}
+	if opts.LegacyAlgorithms != nil {
+		cfg.LegacyAlgorithms = *opts.LegacyAlgorithms
 	}
 	warnings, err := checkListens(opts.Profile, cfg.SFTPListen, cfg.HTTPListen)
 	if err != nil {

@@ -450,14 +450,16 @@ func TestLoadReadsTheLegacyAlgorithmsSetting(t *testing.T) {
 	tests := []struct {
 		name    string
 		setting string
-		flag    bool
+		flag    *bool
 		want    bool
 	}{
-		{"unset", "", false, false},
-		{"configured on", "server:\n  legacy_algorithms: true\n", false, true},
-		{"configured off", "server:\n  legacy_algorithms: false\n", false, false},
-		{"flag", "", true, true},
-		{"flag over configured off", "server:\n  legacy_algorithms: false\n", true, true},
+		{"unset", "", nil, false},
+		{"configured on", "server:\n  legacy_algorithms: true\n", nil, true},
+		{"configured off", "server:\n  legacy_algorithms: false\n", nil, false},
+		{"flag on", "", new(true), true},
+		{"flag off", "", new(false), false},
+		{"flag on over configured off", "server:\n  legacy_algorithms: false\n", new(true), true},
+		{"flag off over configured on", "server:\n  legacy_algorithms: true\n", new(false), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

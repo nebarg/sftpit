@@ -256,6 +256,7 @@ func TestServeOffersLegacyAlgorithmsOnlyWhenAsked(t *testing.T) {
 		{"by default", nil, false},
 		{"by flag", []string{"--legacy-algorithms"}, true},
 		{"by configuration", []string{"--config", configured}, true},
+		{"not when the flag turns off the configuration's", []string{"--config", configured, "--legacy-algorithms=false"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

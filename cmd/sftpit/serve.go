@@ -138,7 +138,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		opts.ControlHosts = append(opts.ControlHosts, name)
 		return nil
 	})
-	flags.BoolVar(&opts.LegacyAlgorithms, "legacy-algorithms", false, "")
+	var legacy bool
+	flags.BoolVar(&legacy, "legacy-algorithms", false, "")
 	flags.StringVar(&opts.SeedDir, "seed-dir", "", "")
 	flags.StringVar(&opts.FilesDir, "files-dir", "", "")
 	flags.StringVar(&opts.Scenario, "scenario", "", "")
@@ -167,6 +168,11 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sftpit serve: %v\n\n%s", err, serveUsage)
 		return exitUsage
 	}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "legacy-algorithms" {
+			opts.LegacyAlgorithms = &legacy
+		}
+	})
 	// An argument that is not a user is a mistake, such as a flag after
 	// the users, which the flags no longer cover.
 	if stray := slices.DeleteFunc(slices.Clone(flags.Args()), func(arg string) bool { return strings.Contains(arg, ":") }); len(stray) > 0 {

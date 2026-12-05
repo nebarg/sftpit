@@ -82,7 +82,7 @@ scenarios:
 
 func TestExplainMentionsLegacyAlgorithmsOnlyWhenTheyAreOn(t *testing.T) {
 	for _, on := range []bool{false, true} {
-		explained, err := Explain(Options{LegacyAlgorithms: on, LookupEnv: noEnv})
+		explained, err := Explain(Options{LegacyAlgorithms: new(on), LookupEnv: noEnv})
 		if err != nil {
 			t.Fatalf("Explain: %v", err)
 		}
