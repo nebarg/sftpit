@@ -487,6 +487,42 @@ func TestHandlerFailuresAreLogged(t *testing.T) {
 	}
 }
 
+func TestHandlerCanCloseWithItsResultFirst(t *testing.T) {
+	type errorCloser interface{ CloseWithError(error) error }
+	tests := []struct {
+		name       string
+		closeErr   error
+		wantStatus int
+	}{
+		{name: "success", wantStatus: 0},
+		{name: "failure", closeErr: errors.New("backend unavailable"), wantStatus: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			closed := make(chan error, 1)
+			addr, _ := startServer(t, sshfront.Config{
+				Handler: func(_ context.Context, _ *sshfront.Conn, channel io.ReadWriteCloser) error {
+					c, ok := channel.(errorCloser)
+					if !ok {
+						t.Errorf("the channel %T has no CloseWithError", channel)
+						return nil
+					}
+					closed <- c.CloseWithError(tt.closeErr)
+					// The status sent first stands.
+					return errors.New("returned after the close")
+				},
+			})
+			client := mustDial(t, addr, "test", ssh.Password(testPassword))
+			if got := sftpExitStatus(t, client); got != tt.wantStatus {
+				t.Errorf("exit status = %d, want %d", got, tt.wantStatus)
+			}
+			if err := testutil.Receive(t, closed); err != nil {
+				t.Errorf("CloseWithError: %v", err)
+			}
+		})
+	}
+}
+
 func TestHandlerPanicIsContained(t *testing.T) {
 	var logs testutil.SyncBuffer
 	addr, _ := startServer(t, sshfront.Config{

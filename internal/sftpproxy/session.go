@@ -136,9 +136,10 @@ type Listener interface {
 
 // Serve relays one SFTP session from client to backend until either side
 // ends it, a fault drops the connection or ends the session, or ctx is
-// cancelled, and closes both before returning. It returns nil when the
-// client ends the session or a fault ends it, or ctx.Err() if ctx is
-// cancelled first. Every fault wait has ended by the time Serve returns, so
+// cancelled, and closes both before returning, the client with
+// CloseWithError if it is an ErrorCloser. It returns nil when the client
+// ends the session or a fault ends it, or ctx.Err() if ctx is cancelled
+// first. Every fault wait has ended by the time Serve returns, so
 // no request reaches the backend afterwards.
 //
 // Replies reach the client in the order opts.ReplyOrder sets. A malformed
@@ -262,17 +263,33 @@ type session struct {
 	err      error
 }
 
+// ErrorCloser is a client stream that can be told how the session ended
+// when it is closed, as an SSH channel tells its client with an exit status.
+type ErrorCloser interface {
+	// CloseWithError closes the stream for err, which is nil for a session
+	// that ended cleanly.
+	CloseWithError(err error) error
+}
+
 // stop ends the session for the first reason given and closes both streams,
-// which unblocks every goroutine reading or writing them.
+// which unblocks every goroutine reading or writing them. The backend is
+// closed first, so that the client stream, if it is an ErrorCloser, is
+// closed with the error Serve returns.
 func (s *session) stop(err error) {
 	s.stopOnce.Do(func() {
 		close(s.done)
-		s.client.Close()
 		// The backend's own error says why a backend that failed ended.
 		if closeErr := s.backend.Close(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("sftpproxy: backend: %w", closeErr))
 		}
 		s.err = err
+		if c, ok := s.client.(ErrorCloser); ok {
+			// The session's result is settled, so a client stream that
+			// fails to close has no more to tell.
+			_ = c.CloseWithError(s.result())
+		} else {
+			s.client.Close()
+		}
 	})
 }
 

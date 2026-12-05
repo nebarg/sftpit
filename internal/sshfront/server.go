@@ -63,9 +63,13 @@ type User struct {
 }
 
 // Handler serves one sftp subsystem channel. ctx is cancelled when the
-// connection ends. The channel is closed when Handler returns, and a non-nil
-// error is reported to the client as exit status 1. A panic is logged with
-// its stack trace and reported the same way; other connections are unaffected.
+// connection ends. The channel is closed when Handler returns, after the
+// exit status is sent: 0, or 1 for a non-nil error. A panic is logged with
+// its stack trace and reported the same way; other connections are
+// unaffected. Handler can end the channel sooner with its CloseWithError
+// method, which sends the exit status for the error it is given and then
+// closes the channel, so that the client learns how the session ended.
+// Close closes the channel without an exit status.
 type Handler func(ctx context.Context, conn *Conn, channel io.ReadWriteCloser) error
 
 // Hooks are called at points of each connection's handshake, which waits for
@@ -730,16 +734,33 @@ func (s *Server) serveChannel(ctx context.Context, conn *Conn, nc ssh.NewChannel
 }
 
 func (s *Server) runHandler(ctx context.Context, conn *Conn, channel ssh.Channel) {
-	defer channel.Close()
+	c := &sessionChannel{Channel: channel, logger: s.logger.With("conn", conn.id)}
+	// The channel may be closed already, by the handler or the client.
+	_ = c.CloseWithError(s.callHandler(ctx, conn, c))
+}
 
-	var status uint32
-	if err := s.callHandler(ctx, conn, channel); err != nil {
-		status = 1
-	}
-	exitStatus := ssh.Marshal(struct{ Status uint32 }{status})
-	if _, err := channel.SendRequest("exit-status", false, exitStatus); err != nil {
-		s.logger.Debug("sending exit status failed", "conn", conn.id, "err", err)
-	}
+// sessionChannel is an sftp subsystem channel as its Handler sees it.
+type sessionChannel struct {
+	ssh.Channel
+	logger *slog.Logger
+	once   sync.Once
+	err    error
+}
+
+// CloseWithError sends the exit status for err, 0 for nil and 1 otherwise,
+// and closes the channel, the first time it is called.
+func (c *sessionChannel) CloseWithError(err error) error {
+	c.once.Do(func() {
+		var status uint32
+		if err != nil {
+			status = 1
+		}
+		if _, sendErr := c.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status})); sendErr != nil {
+			c.logger.Debug("sending exit status failed", "err", sendErr)
+		}
+		c.err = c.Close()
+	})
+	return c.err
 }
 
 // callHandler contains a panic to the one channel that caused it: an
