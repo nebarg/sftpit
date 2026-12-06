@@ -243,7 +243,7 @@ func (b *builder) disconnected(e events.Event) {
 	}
 	slices.SortFunc(stopped, func(a, b events.Event) int { return cmp.Compare(a.ID, b.ID) })
 	for _, fault := range stopped {
-		r := Request{Request: requestName(fault.Request, ""), Path: fault.Path, Target: fault.Target, Reply: ConnectionClosed, Outcome: ByFault, Fault: b.faultOf(fault)}
+		r := Request{Request: requestName(fault.Request, fault.Mode), Path: fault.Path, Target: fault.Target, Reply: ConnectionClosed, Outcome: ByFault, Fault: b.faultOf(fault)}
 		if l := b.openFor(fault); l != nil {
 			l.addRequest(r)
 			continue

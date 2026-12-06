@@ -174,6 +174,22 @@ func TestLines(t *testing.T) {
 `,
 		},
 		{
+			"a download open that a dropped connection lost",
+			append(login(),
+				func() events.Event {
+					e := fault(1, 1, "SSH_FXP_OPEN", "/out/a.csv", "drop", "close_connection")
+					e.Mode = "read"
+					return e
+				}(),
+				events.Event{Kind: events.Disconnected, Connection: 1, User: "test"},
+			),
+			`2 connected ok remote=127.0.0.1:50000 client=SSH-2.0-Test_1.0
+3 download fault path=/out/a.csv reason=connection_closed fault=drop(drop)
+  open_read connection_closed fault
+4 disconnected ok took=2s
+`,
+		},
+		{
 			"an upload cut off partway, with its fault on a write",
 			append(login(),
 				open(1, 1, "/in/a.csv", "write"),

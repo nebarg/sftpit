@@ -166,8 +166,8 @@ type Event struct {
 	Path      string  `json:"path,omitempty"`
 	Target    string  `json:"target,omitempty"`
 
-	// Mode is how an SSH_FXP_OPEN asked for its file: "read", "write" or
-	// "read_write".
+	// Mode is how an SSH_FXP_OPEN, or a fault on one, asked for its file:
+	// "read", "write" or "read_write".
 	Mode string `json:"mode,omitempty"`
 
 	// Reply is what the client got: a status, such as SSH_FX_OK, or the

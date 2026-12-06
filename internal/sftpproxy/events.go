@@ -53,6 +53,9 @@ func (s *session) injected(req *request, level slog.Level, in injection) {
 	if req.packet != nil {
 		e.RequestID, e.Handle = new(req.clientID), req.handleNumber()
 	}
+	if open, ok := req.packet.(*sftpwire.Open); ok {
+		e.Mode = mode(open.Flags)
+	}
 	if waits(req.action) {
 		s.mu.Lock()
 		s.waits[req] = struct{}{}

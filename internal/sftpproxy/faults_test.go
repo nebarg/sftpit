@@ -220,6 +220,43 @@ func TestReleasedClosesAFrozenConnection(t *testing.T) {
 	})
 }
 
+func TestAFaultOnAnOpenRecordsHowItAsksForItsFile(t *testing.T) {
+	tests := []struct {
+		name  string
+		flags uint32
+		want  string
+	}{
+		{"a read", sftpwire.OpenRead, "read"},
+		{"a write", sftpwire.OpenWrite | sftpwire.OpenCreate, "write"},
+		{"a read and write", sftpwire.OpenRead | sftpwire.OpenWrite, "read_write"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var injected []events.Event
+				p, _ := startProxyOnFake(t, sftpproxy.Options{
+					Faults: onPath("/a", sftpproxy.Drop{When: sftpproxy.Before}),
+					Record: func(e events.Event) {
+						if e.Kind == events.FaultInjected {
+							mu.Lock()
+							defer mu.Unlock()
+							injected = append(injected, e)
+						}
+					},
+				})
+				p.client.send(t, 1, &sftpwire.Open{Path: "/a", Flags: tt.flags})
+				p.client.assertClosed(t)
+				mu.Lock()
+				defer mu.Unlock()
+				if len(injected) != 1 || injected[0].Mode != tt.want {
+					t.Errorf("recorded faults %+v, want one with the mode %q", injected, tt.want)
+				}
+			})
+		})
+	}
+}
+
 func TestAReleaseAsAFaultIsAnnouncedEndsIt(t *testing.T) {
 	tests := []struct {
 		name   string
