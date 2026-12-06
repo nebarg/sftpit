@@ -83,9 +83,9 @@ func newHostKeyCheck(cfg Config) (hostKeyCheck, error) {
 		}
 		check.trusts = func(host string, remote net.Addr, key ssh.PublicKey) error {
 			err := known(host, remote, key)
-			var keyErr *knownhosts.KeyError
-			var revokedErr *knownhosts.RevokedError
-			if errors.As(err, &keyErr) || errors.As(err, &revokedErr) {
+			_, unknown := errors.AsType[*knownhosts.KeyError](err)
+			_, revoked := errors.AsType[*knownhosts.RevokedError](err)
+			if unknown || revoked {
 				return errUntrusted
 			}
 			return err

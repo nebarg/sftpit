@@ -1,8 +1,6 @@
 package runs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -166,26 +164,13 @@ func describeFiles(root *os.Root) ([]seedFile, error) {
 			return err
 		}
 		f := seedFile{path: name, modTime: info.ModTime().UTC().Format(time.RFC3339Nano), size: info.Size()}
-		if f.sha256, err = hashFile(root, name); err != nil {
+		if f.sha256, err = hashOf(root, "/"+name); err != nil {
 			return err
 		}
 		files = append(files, f)
 		return nil
 	})
 	return files, err
-}
-
-func hashFile(root *os.Root, name string) (string, error) {
-	f, err := root.Open(name)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // within reports whether the host path name is the directory dir or lies

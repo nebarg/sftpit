@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -256,10 +257,10 @@ func (f Fault) fillIn() (Fault, error) {
 			return f, fmt.Errorf("the preset %s sets the steps and what to do; leave them out, or give them without a preset", f.Preset)
 		}
 		f.Steps, f.Do = p.Fault.Steps, p.Fault.Do
-		f.Name = orDefault(f.Name, p.Name)
+		f.Name = cmp.Or(f.Name, p.Name)
 		f = f.withDefaults(p.Fault)
 	}
-	f.Name = orDefault(f.Name, "Custom fault")
+	f.Name = cmp.Or(f.Name, "Custom fault")
 	f.Folder, f.File = cleanPath(f.Folder), cleanPath(f.File)
 	def, _ := actionFor(f.Do)
 	return f.withDefaults(def.defaults), nil
@@ -276,25 +277,11 @@ func cleanPath(p string) string {
 
 // withDefaults returns f with the settings it leaves out taken from d.
 func (f Fault) withDefaults(d Fault) Fault {
-	f.Error = orDefault(f.Error, d.Error)
-	f.Seconds = orPointer(f.Seconds, d.Seconds)
-	f.KB = orPointer(f.KB, d.KB)
-	f.SizeOffBy = orPointer(f.SizeOffBy, d.SizeOffBy)
+	f.Error = cmp.Or(f.Error, d.Error)
+	f.Seconds = cmp.Or(f.Seconds, d.Seconds)
+	f.KB = cmp.Or(f.KB, d.KB)
+	f.SizeOffBy = cmp.Or(f.SizeOffBy, d.SizeOffBy)
 	return f
-}
-
-func orDefault(s, def string) string {
-	if s == "" {
-		return def
-	}
-	return s
-}
-
-func orPointer[T any](p, def *T) *T {
-	if p == nil {
-		return def
-	}
-	return p
 }
 
 // operations returns the engine's operations for steps, with stat standing

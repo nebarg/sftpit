@@ -99,12 +99,12 @@ func Connect(ctx context.Context, cfg Config) (*Upstream, error) {
 	var offered []ssh.PublicKey
 	for _, algorithms := range hostKeyTypes(cfg.LegacyAlgorithms) {
 		channel, key, err := u.open(ctx, algorithms)
-		var negotiation *ssh.AlgorithmNegotiationError
+		negotiation, negotiated := errors.AsType[*ssh.AlgorithmNegotiationError](err)
 		switch {
 		case errors.Is(err, errUntrusted):
 			offered = append(offered, key)
 			continue
-		case errors.As(err, &negotiation) && negotiation.What == "host key":
+		case negotiated && negotiation.What == "host key":
 			continue
 		case err != nil:
 			return nil, err
