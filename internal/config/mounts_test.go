@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nebarg/sftpit/internal/testutil"
@@ -33,6 +34,21 @@ func TestMountedWithinFindsAFolderMountedInAHome(t *testing.T) {
 				t.Errorf("mountedWithin = %t, %v; want %t", got, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestMountedWithinReadsALineOverTheScannerLimit(t *testing.T) {
+	// An overlay mount with many lower layers lists them all in one line.
+	options := strings.Repeat("/var/lib/layers/0123456789abcdef/diff:", 3000)
+	if len(options) <= 64*1024 {
+		t.Fatalf("the line is %d bytes, want over 64 KiB", len(options))
+	}
+	table := testutil.WriteFile(t, filepath.Join(t.TempDir(), "mountinfo"),
+		"1 0 0:1 / / rw - overlay overlay rw,lowerdir="+options+"\n"+
+			"2 1 0:2 /src /home/foo/upload rw,relatime - ext4 /dev/vda1 rw\n")
+	got, err := mountedWithin(table, "/home")
+	if err != nil || !got {
+		t.Errorf("mountedWithin = %t, %v; want true", got, err)
 	}
 }
 

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,18 +15,18 @@ import (
 // a home's .ssh directory, where login keys are mounted. A file that does
 // not exist lists no mounts.
 func mountedWithin(file, dir string) (bool, error) {
-	f, err := os.Open(file)
+	table, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("config: %w", err)
 	}
-	defer f.Close()
-	lines := bufio.NewScanner(f)
-	for line := 1; lines.Scan(); line++ {
+	line := 0
+	for text := range strings.Lines(string(table)) {
+		line++
 		// The mount point is the fifth field.
-		fields := strings.Fields(lines.Text())
+		fields := strings.Fields(text)
 		if len(fields) < 5 {
 			return false, fmt.Errorf("config: %s:%d: not a line of a mount table", file, line)
 		}
@@ -39,9 +38,6 @@ func mountedWithin(file, dir string) (bool, error) {
 			continue
 		}
 		return true, nil
-	}
-	if err := lines.Err(); err != nil {
-		return false, fmt.Errorf("config: %w", err)
 	}
 	return false, nil
 }
