@@ -29,6 +29,14 @@ function settingOf(f) {
       return "held until released";
     case "freeze":
       return `frozen for up to ${f.seconds} s`;
+    case "drop":
+      return f.abrupt ? "connection reset" : "connection closed";
+    case "corrupt":
+      return "first 64 bytes changed";
+    case "wrong_size":
+      return f.size_off_by < 0 ? `size reported ${-f.size_off_by} bytes smaller` : `size reported ${f.size_off_by} bytes larger`;
+    case "hide":
+      return "answered with “no such file”";
     case "stop_partway":
       return f.error ? `stops after ${f.kb} KB with “${plainReason(f.error)}”` : `stops after ${f.kb} KB`;
     case "truncate":

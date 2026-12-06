@@ -17,10 +17,20 @@ test("a fault reads as what it does, where and how often", () => {
   const slow = { on: true, happened: 0, name: "Slow responses", steps: ["list", "stat"], do: "wait", seconds: 3, user: "partner-b", percent: 25 };
   assert.equal(describeFault(slow).summary, "3 s slower · any file, for partner-b · 25% of the time");
   assert.equal(describeFault({ on: true, happened: 0, name: "Server goes down", do: "down", seconds: 30 }).summary, "down for 30 s · the whole server · every time");
-  assert.equal(describeFault({ on: true, happened: 0, name: "Logins fail", steps: ["authenticate"], do: "drop", first: 1 }).summary, "every connection · first time only");
+  assert.equal(describeFault({ on: true, happened: 0, name: "Logins fail", steps: ["authenticate"], do: "drop", first: 1 }).summary, "connection closed · every connection · first time only");
   assert.equal(describeFault({ on: true, happened: 0, name: "x", steps: ["write"], do: "stop_partway", kb: 32, names: "*.csv", only: 2 }).summary, "stops after 32 KB · names like *.csv · only time number 2");
   assert.equal(describeFault({ on: true, happened: 0, name: "x", steps: ["read"], do: "stop_partway", kb: 32, error: "failure" }).summary, "stops after 32 KB with “failure” · any file · every time");
   assert.equal(describeFault({ on: true, happened: 0, name: "x", steps: ["write"], do: "truncate", kb: 3072 }).summary, "cut short after 3072 KB · any file · every time");
+});
+
+test("a fault reads its setting for each action that has one", () => {
+  const summary = (fault) => describeFault({ on: true, happened: 0, name: "x", ...fault }).summary;
+  assert.equal(summary({ steps: ["list"], do: "drop" }), "connection closed · any file · every time");
+  assert.equal(summary({ steps: ["list"], do: "drop", abrupt: true }), "connection reset · any file · every time");
+  assert.equal(summary({ steps: ["read"], do: "corrupt" }), "first 64 bytes changed · any file · every time");
+  assert.equal(summary({ steps: ["stat"], do: "wrong_size", size_off_by: -1024 }), "size reported 1024 bytes smaller · any file · every time");
+  assert.equal(summary({ steps: ["stat"], do: "wrong_size", size_off_by: 10 }), "size reported 10 bytes larger · any file · every time");
+  assert.equal(summary({ steps: ["stat"], do: "hide", folder: "/in" }), "answered with “no such file” · in /in · every time");
 });
 
 test("a preset asks for its one setting", () => {
