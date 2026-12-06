@@ -11,9 +11,10 @@ import { describeFault, faultBody, presetSetting, summarise } from "./faults.js"
 import { formatBytes, formatClock } from "./format.js";
 import { keepNumbers } from "./number.js";
 import { cleanScenarioName, describeScenario, scenarioBody } from "./scenarios.js";
+import { singleFlight } from "./singleflight.js";
 import { treeRows, withDeleted } from "./tree.js";
 
-// pollInterval is how often the page asks what has changed.
+// pollInterval is how long after one refresh finishes the next starts.
 const pollInterval = 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -80,7 +81,7 @@ function route() {
 
 // --- Polling ---
 
-async function poll() {
+async function refresh() {
   try {
     const status = await get("/api/status");
     showStatus(status);
@@ -107,6 +108,16 @@ async function poll() {
     showError(err);
     showPill("Unreachable", "bad");
   }
+}
+
+// poll refreshes the page, one refresh at a time.
+const poll = singleFlight(refresh);
+
+// pollEvery refreshes the page, and again each pollInterval after a
+// refresh finishes.
+async function pollEvery() {
+  await poll();
+  setTimeout(pollEvery, pollInterval);
 }
 
 function showStatus(status) {
@@ -788,8 +799,7 @@ async function start() {
   showPresets();
   window.addEventListener("hashchange", route);
   route();
-  await poll();
-  setInterval(poll, pollInterval);
+  pollEvery();
 }
 
 bindControls();
