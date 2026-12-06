@@ -149,6 +149,23 @@ func TestOpenReadsAStoredFile(t *testing.T) {
 	}
 }
 
+func TestOpenRefusesAFIFOWithoutWaitingOnIt(t *testing.T) {
+	dir := t.TempDir()
+	makeFIFO(t, filepath.Join(dir, "pipe"))
+	root := openRoot(t, dir)
+
+	var err error
+	within(t, "Open of a FIFO", func() {
+		var f *os.File
+		if f, err = backend.Open(root, "/pipe"); err == nil {
+			f.Close()
+		}
+	})
+	if !errors.Is(err, backend.ErrNotFile) {
+		t.Errorf("Open of a FIFO = %v, want ErrNotFile", err)
+	}
+}
+
 func openRoot(t *testing.T, dir string) *os.Root {
 	t.Helper()
 	root, err := os.OpenRoot(dir)

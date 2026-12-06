@@ -175,6 +175,54 @@ func TestFilesPutInTheDirectoryByHandAreServed(t *testing.T) {
 	}
 }
 
+func TestAFIFOPutInTheDirectoryByHandCannotBeOpenedForWriting(t *testing.T) {
+	dir, e := newBackend(t)
+	c := newClient(t, e, "/")
+	makeFIFO(t, filepath.Join(dir, "pipe"))
+
+	for _, flag := range []int{os.O_WRONLY, os.O_WRONLY | os.O_CREATE, os.O_RDWR | os.O_TRUNC} {
+		var err error
+		within(t, "opening a FIFO for writing", func() {
+			var f *sftp.File
+			if f, err = c.OpenFile("/pipe", flag); err == nil {
+				f.Close()
+			}
+		})
+		assertStatus(t, err, sftpwire.StatusFailure)
+	}
+	within(t, "creating a file after opening a FIFO", func() {
+		if err := writeAt(c, "/after.txt", "x", 0, os.O_CREATE); err != nil {
+			t.Errorf("write after.txt: %v", err)
+		}
+	})
+	assertFile(t, filepath.Join(dir, "after.txt"), "x")
+	within(t, "truncating a FIFO", func() {
+		if err := c.Truncate("/pipe", 0); err == nil {
+			t.Error("Truncate of a FIFO succeeded, want an error")
+		}
+	})
+}
+
+func TestAFIFOPutInTheDirectoryByHandCannotBeOpenedForReading(t *testing.T) {
+	dir, e := newBackend(t)
+	c := newClient(t, e, "/")
+	makeFIFO(t, filepath.Join(dir, "pipe"))
+
+	var err error
+	within(t, "opening a FIFO for reading", func() {
+		var f *sftp.File
+		if f, err = c.Open("/pipe"); err == nil {
+			f.Close()
+		}
+	})
+	assertStatus(t, err, sftpwire.StatusFailure)
+	within(t, "listing a FIFO", func() {
+		if _, err := c.ReadDir("/pipe"); err == nil {
+			t.Error("ReadDir of a FIFO succeeded, want an error")
+		}
+	})
+}
+
 func TestSymlinksPutInTheDirectoryByHand(t *testing.T) {
 	dir, e := newBackend(t)
 	writeHostFile(t, filepath.Join(dir, "inside.txt"), "inside")

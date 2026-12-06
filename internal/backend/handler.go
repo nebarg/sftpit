@@ -127,14 +127,28 @@ func (h *handler) openFile(r *sftp.Request) (*file, error) {
 	return h.opened, nil
 }
 
-// open opens the file at the virtual path name with flag, creating it with
-// perm less the umask, as long as another file handle can be open.
+// open opens the file or directory at the virtual path name with flag,
+// creating it with perm less the umask, as long as another file handle can
+// be open. Anything else, such as a FIFO put in the files by hand, is
+// refused.
 func (h *handler) open(name string, flag int, perm os.FileMode) (*os.File, error) {
 	if limit := h.usage.openHandle(); limit != nil {
 		return nil, h.usage.refuse(name, limit)
 	}
-	f, err := h.root.OpenFile(rootName(name), flag, perm)
+	// Without O_NONBLOCK, opening a FIFO waits for another process to open
+	// its other end, which would hold up every request that waits for the
+	// change lock this may hold.
+	f, err := h.root.OpenFile(rootName(name), flag|syscall.O_NONBLOCK, perm)
 	if err != nil {
+		h.usage.closeHandle()
+		return nil, statusError(err)
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() && !info.IsDir() {
+		err = errFailure
+	}
+	if err != nil {
+		f.Close()
 		h.usage.closeHandle()
 		return nil, statusError(err)
 	}
@@ -285,7 +299,7 @@ func keepsOwner(info fs.FileInfo, uid, gid uint32) error {
 // truncate sets the size of the file at the virtual path name, unless that
 // would take the files past a limit.
 func (h *handler) truncate(name string, size int64) error {
-	f, err := h.root.OpenFile(rootName(name), os.O_WRONLY, 0)
+	f, err := h.root.OpenFile(rootName(name), os.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -386,7 +400,7 @@ func (h *handler) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
 // lists them, with every entry it holds, including any put there by hand.
 // The root is its own parent.
 func (h *handler) list(name string) (sftp.ListerAt, error) {
-	dir, err := h.root.Open(name)
+	dir, err := h.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, statusError(err)
 	}

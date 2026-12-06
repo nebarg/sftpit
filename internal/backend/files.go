@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"syscall"
 	"time"
 )
 
@@ -60,7 +61,7 @@ func List(root *os.Root, name string) ([]File, error) {
 // root does not hold fails with an error wrapping fs.ErrNotExist, and one
 // that is not a regular file with ErrNotFile.
 func Open(root *os.Root, name string) (*os.File, error) {
-	f, err := root.Open(rootName(name))
+	f, err := root.OpenFile(rootName(name), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("backend: open %s: %w", name, err)
 	}

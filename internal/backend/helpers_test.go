@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 
@@ -169,6 +171,39 @@ func assertStatus(t *testing.T, err error, want sftpwire.StatusCode) {
 	}
 	if got != want {
 		t.Fatalf("status = %v (%v), want %v", got, err, want)
+	}
+}
+
+// makeFIFO creates a FIFO at name. If the test fails with a call still
+// waiting on it, it opens the FIFO both ways, so that the call returns and
+// the cleanups registered before this one are not held up. Call it after
+// creating the clients.
+func makeFIFO(t *testing.T, name string) {
+	t.Helper()
+	if err := syscall.Mkfifo(name, 0o644); err != nil {
+		t.Skipf("cannot create a FIFO here: %v", err)
+	}
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(name, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+	})
+}
+
+// within runs fn, failing the test if it has not returned after a few
+// seconds. fn must not call t.Fatal, t.FailNow or t.Skip, which have to run
+// on the test's goroutine.
+func within(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return", what)
 	}
 }
 
