@@ -173,8 +173,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			opts.LegacyAlgorithms = &legacy
 		}
 	})
-	// An argument that is not a user is a mistake, such as a flag after
-	// the users, which the flags no longer cover.
+	// Flag parsing stops at the first user, so a flag after it is left
+	// here, where it would pass for a user if it contained a colon.
+	if i := slices.IndexFunc(flags.Args(), func(arg string) bool { return strings.HasPrefix(arg, "-") }); i >= 0 {
+		fmt.Fprintf(stderr, "sftpit serve: %q comes after the users; put flags before them\n", flags.Args()[i])
+		return exitUsage
+	}
+	// Any other argument that is not a user is a mistake too.
 	if stray := slices.DeleteFunc(slices.Clone(flags.Args()), func(arg string) bool { return strings.Contains(arg, ":") }); len(stray) > 0 {
 		fmt.Fprintf(stderr, "sftpit serve: unexpected arguments %q\n", stray)
 		return exitUsage

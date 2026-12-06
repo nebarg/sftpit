@@ -1048,6 +1048,8 @@ func TestServeRejectsInvalidSettings(t *testing.T) {
 		{"unknown profile", []string{"--profile", "remote"}, `invalid value "remote" for flag -profile: profile "remote" is not loopback or container`},
 		{"control host with a port", []string{"--control-host", "sftpit:8122"}, `control host "sftpit:8122" is not a host name or IP address without a port`},
 		{"stray argument", []string{"extra"}, `unexpected arguments ["extra"]`},
+		{"a flag after the users", []string{"foo:bar", "--sftp-listen=127.0.0.1:2222"}, `"--sftp-listen=127.0.0.1:2222" comes after the users; put flags before them`},
+		{"a flag without a value after the users", []string{"foo:bar", "-h"}, `"-h" comes after the users`},
 		{"missing config", []string{"--config", "missing.yaml"}, "missing.yaml"},
 		{"missing secret", []string{"--config", missingSecret}, "SFTPIT_SERVE_TEST_UNSET is not set"},
 		{"undefined scenario", []string{"--scenario", "upload-recovery"}, `unknown scenario "upload-recovery"; the scenarios are unreliable-heavy, unreliable-light, unreliable-moderate`},
