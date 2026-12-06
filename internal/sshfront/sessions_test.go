@@ -111,6 +111,53 @@ func TestConnSessionLimitIgnoresOtherChannelTypes(t *testing.T) {
 	openMaxSFTPClients(t, client)
 }
 
+func TestAClientsStderrDoesNotStallItsSession(t *testing.T) {
+	addr, _ := startServer(t, sshfront.Config{})
+	client := mustDial(t, addr, "test", ssh.Password(testPassword))
+	channel, requests, err := client.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("OpenChannel: %v", err)
+	}
+	t.Cleanup(func() { channel.Close() })
+	go ssh.DiscardRequests(requests)
+	if ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"})); err != nil || !ok {
+		t.Fatalf("subsystem request = %v, %v; want it accepted", ok, err)
+	}
+	c, err := sftp.NewClientPipe(channel, channel)
+	if err != nil {
+		t.Fatalf("NewClientPipe: %v", err)
+	}
+	t.Cleanup(func() { c.Close() })
+
+	// Twice a channel's window.
+	written := make(chan error, 1)
+	go func() {
+		_, err := channel.Stderr().Write(make([]byte, 4<<20))
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("writing to stderr: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("writing 4 MiB to stderr did not finish; the server does not read it")
+	}
+	listed := make(chan error, 1)
+	go func() {
+		_, err := c.ReadDir("/")
+		listed <- err
+	}()
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Errorf("ReadDir after writing to stderr: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadDir after writing to stderr did not return")
+	}
+}
+
 func TestSessionLimitIsPerConnection(t *testing.T) {
 	addr, _ := startServer(t, sshfront.Config{})
 	first := mustDial(t, addr, "test", ssh.Password(testPassword))

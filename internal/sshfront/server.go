@@ -710,6 +710,10 @@ func (s *Server) serveChannel(ctx context.Context, conn *Conn, nc ssh.NewChannel
 		s.logger.Info("accepting session channel failed", "conn", conn.id, "err", err)
 		return
 	}
+	// What the client writes to stderr takes up the channel's window until
+	// it is read, and once that is full, SFTP requests cannot arrive. The
+	// copy ends with the channel.
+	go func() { _, _ = io.Copy(io.Discard, channel.Stderr()) }()
 
 	var handlerDone chan struct{}
 	for req := range requests {
