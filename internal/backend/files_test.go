@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nebarg/sftpit/internal/backend"
+	"github.com/nebarg/sftpit/internal/testutil"
 )
 
 func TestListDescribesWhatClientsSee(t *testing.T) {
@@ -146,6 +147,46 @@ func TestOpenReadsAStoredFile(t *testing.T) {
 	}
 	if _, err := backend.Open(root, "/missing.csv"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Open of a missing file = %v, want fs.ErrNotExist", err)
+	}
+}
+
+func TestListAndOpenTakeANameBeneathAFileAsMissing(t *testing.T) {
+	dir := t.TempDir()
+	writeHostFile(t, filepath.Join(dir, "file.txt"), "x")
+	root := openRoot(t, dir)
+
+	if _, err := backend.List(root, "/file.txt/sub"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("List beneath a file = %v, want an error wrapping fs.ErrNotExist", err)
+	}
+	if _, err := backend.Open(root, "/file.txt/sub"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Open beneath a file = %v, want an error wrapping fs.ErrNotExist", err)
+	}
+}
+
+func TestListShowsADirectoryItCannotReadWithoutItsContents(t *testing.T) {
+	testutil.SkipIfRoot(t)
+	dir := t.TempDir()
+	writeHostFile(t, filepath.Join(dir, "locked", "a.txt"), "x")
+	writeHostFile(t, filepath.Join(dir, "open", "b.txt"), "x")
+	if err := os.Chmod(filepath.Join(dir, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "locked"), 0o700) })
+	root := openRoot(t, dir)
+
+	files, err := backend.List(root, "/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var got []string
+	for _, f := range files {
+		got = append(got, f.Path)
+	}
+	if want := []string{"/", "/locked", "/open", "/open/b.txt"}; !slices.Equal(got, want) {
+		t.Errorf("List = %q, want %q", got, want)
+	}
+	if _, err := backend.List(root, "/locked"); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("List of the unreadable directory itself = %v, want a permission error", err)
 	}
 }
 

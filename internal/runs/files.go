@@ -3,10 +3,13 @@ package runs
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nebarg/sftpit/internal/backend"
@@ -25,8 +28,8 @@ type File struct {
 
 	// Seed is "unchanged" or "changed" for a file that the seed holds at
 	// the same path, and "" otherwise. A file has changed if its size
-	// differs from the seed's, or its hash if that was asked for, or else
-	// its modification time.
+	// differs from the seed's, or its hash if it has one, or else its
+	// modification time.
 	Seed string
 }
 
@@ -38,10 +41,12 @@ type DeletedFile struct {
 
 // Files describes the file or directory name, a clean absolute path, of
 // the current run, and everything beneath a directory, sorted by path, with
-// each file's SHA-256 if hash is set. It also returns the seed's files
-// beneath name that are gone, sorted by path. A name the run does not hold
-// fails with an error wrapping fs.ErrNotExist, and any name with ErrNoFiles
-// if sessions pass through to Options.Upstream.
+// each file's SHA-256 if hash is set. A file that is removed while it is
+// listed is left out, and one that cannot be read is listed without a hash.
+// It also returns the seed's files beneath name that are gone, sorted by
+// path. A name the run does not hold fails with an error wrapping
+// fs.ErrNotExist, and any name with ErrNoFiles if sessions pass through to
+// Options.Upstream.
 func (m *Manager) Files(name string, hash bool) ([]File, []DeletedFile, error) {
 	root, err := m.openFiles()
 	if err != nil {
@@ -56,34 +61,44 @@ func (m *Manager) Files(name string, hash bool) ([]File, []DeletedFile, error) {
 	present := make(map[string]bool, len(listed))
 	seeded := m.seeded()
 	for _, f := range listed {
-		present[f.Path] = true
 		file := File{File: f}
 		if hash && !f.Dir {
-			if file.SHA256, err = hashOf(root, f.Path); err != nil {
+			switch file.SHA256, err = hashOf(root, f.Path); {
+			case errors.Is(err, fs.ErrNotExist):
+				continue
+			case errors.Is(err, fs.ErrPermission):
+			case err != nil:
 				return nil, nil, err
 			}
 		}
+		present[f.Path] = true
 		if e, ok := seeded[f.Path]; ok && !f.Dir {
 			file.Seed = "unchanged"
-			if e.size != f.Size || (hash && e.sha256 != file.SHA256) || (!hash && e.modTime != f.ModTime.UTC().Format(time.RFC3339Nano)) {
+			if e.size != f.Size || (file.SHA256 != "" && e.sha256 != file.SHA256) || (file.SHA256 == "" && e.modTime != f.ModTime.UTC().Format(time.RFC3339Nano)) {
 				file.Seed = "changed"
 			}
 		}
 		files = append(files, file)
 	}
-	return files, m.deleted(name, present), nil
+	return files, m.deleted(root, name, len(listed) > 0 && listed[0].Dir, present), nil
 }
 
-// deleted returns the seed's files beneath the directory name that are not
-// in present, or none if name is a file.
-func (m *Manager) deleted(name string, present map[string]bool) []DeletedFile {
-	if m.fixtures == nil {
+// deleted returns the seed's files beneath name that are gone, or none if
+// name is not a directory. A seed file is gone if it is not in present and
+// root has nothing at its path, not even beneath a file: one that cannot be
+// looked up, such as in a directory that cannot be read, is not known to be
+// gone.
+func (m *Manager) deleted(root *os.Root, name string, isDir bool, present map[string]bool) []DeletedFile {
+	if m.fixtures == nil || !isDir {
 		return nil
 	}
 	var gone []DeletedFile
 	for _, f := range m.fixtures.files {
 		p := "/" + f.path
-		if !present[p] && (name == "/" || strings.HasPrefix(p, name+"/")) {
+		if present[p] || (name != "/" && !strings.HasPrefix(p, name+"/")) {
+			continue
+		}
+		if _, err := root.Lstat(f.path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			gone = append(gone, DeletedFile{Path: p, Size: f.size})
 		}
 	}

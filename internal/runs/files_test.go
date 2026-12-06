@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/nebarg/sftpit/internal/testutil"
 )
 
 func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
@@ -142,5 +144,118 @@ func TestFilesListNothingAsGoneWithoutASeed(t *testing.T) {
 	m := newManager(t, Options{})
 	if _, deleted, err := m.Files("/", false); err != nil || deleted != nil {
 		t.Errorf("Files = %v, %v; want no deleted files", deleted, err)
+	}
+}
+
+func TestFilesListNothingAsGoneBeneathAFileThatReplacedADirectory(t *testing.T) {
+	seed := t.TempDir()
+	if err := os.Mkdir(filepath.Join(seed, "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "d", "x.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, addr := startManager(t, Options{SeedDir: seed})
+	c, _ := dialSFTP(t, addr)
+	if err := c.Remove("/d/x.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveDirectory("/d"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Create("/d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	if _, deleted, err := m.Files("/d", false); err != nil || deleted != nil {
+		t.Errorf("Files of the file /d: deleted %v, %v; want none", deleted, err)
+	}
+	if _, deleted, err := m.Files("/", false); err != nil || !slices.Equal(deleted, []DeletedFile{{"/d/x.txt", 1}}) {
+		t.Errorf("Files of /: deleted %v, %v; want /d/x.txt", deleted, err)
+	}
+}
+
+func TestFilesListAFileItCannotReadWithoutAHash(t *testing.T) {
+	testutil.SkipIfRoot(t)
+	seed := t.TempDir()
+	for _, name := range []string{"locked.txt", "open.txt"} {
+		if err := os.WriteFile(filepath.Join(seed, name), []byte("same"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, addr := startManager(t, Options{SeedDir: seed})
+	c, _ := dialSFTP(t, addr)
+	if err := c.Chmod("/locked.txt", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	files, deleted, err := m.Files("/", true)
+	if err != nil {
+		t.Fatalf("Files: %v", err)
+	}
+	got := map[string]File{}
+	for _, f := range files {
+		got[f.Path] = f
+	}
+	// With no hash to compare, the modification time and size decide, and
+	// neither has changed.
+	if f := got["/locked.txt"]; f.SHA256 != "" || f.Seed != "unchanged" {
+		t.Errorf("/locked.txt = hash %q, seed %q; want no hash and unchanged", f.SHA256, f.Seed)
+	}
+	if f := got["/open.txt"]; len(f.SHA256) != 64 || f.Seed != "unchanged" {
+		t.Errorf("/open.txt = hash %q, seed %q; want a hash and unchanged", f.SHA256, f.Seed)
+	}
+	if len(deleted) != 0 {
+		t.Errorf("deleted = %v, want none", deleted)
+	}
+}
+
+func TestFilesTakeANameBeneathAFileAsMissing(t *testing.T) {
+	m, addr := startManager(t, Options{})
+	c, _ := dialSFTP(t, addr)
+	f, err := c.Create("/file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, _, err := m.Files("/file.txt/sub", false); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Files beneath a file = %v, want an error wrapping fs.ErrNotExist", err)
+	}
+	if _, err := m.OpenFile("/file.txt/sub"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("OpenFile beneath a file = %v, want an error wrapping fs.ErrNotExist", err)
+	}
+}
+
+func TestFilesDoNotListAsGoneWhatAnUnreadableDirectoryHolds(t *testing.T) {
+	testutil.SkipIfRoot(t)
+	seed := t.TempDir()
+	if err := os.Mkdir(filepath.Join(seed, "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "a", "x.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, addr := startManager(t, Options{SeedDir: seed})
+	c, _ := dialSFTP(t, addr)
+	if err := c.Chmod("/a", 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(m.files, "a"), 0o700) })
+
+	files, deleted, err := m.Files("/", false)
+	if err != nil {
+		t.Fatalf("Files: %v", err)
+	}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	if want := []string{"/", "/a"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %q, want %q", paths, want)
+	}
+	if len(deleted) != 0 {
+		t.Errorf("deleted = %v, want none, since /a/x.txt may be there", deleted)
 	}
 }

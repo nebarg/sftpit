@@ -108,6 +108,15 @@ func OtherOwner(tb testing.TB) (uid, gid int) {
 	return os.Geteuid(), groups[i]
 }
 
+// SkipIfRoot skips the test if it runs as root, which can read every file
+// whatever its mode.
+func SkipIfRoot(tb testing.TB) {
+	tb.Helper()
+	if os.Geteuid() == 0 {
+		tb.Skip("root can read files whatever their mode")
+	}
+}
+
 // OwnerOf returns the user and group that own the file name, not following
 // a symbolic link.
 func OwnerOf(tb testing.TB, name string) (uid, gid int) {

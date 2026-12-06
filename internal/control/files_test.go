@@ -134,6 +134,24 @@ func get(t *testing.T, api http.Handler, path string, headers map[string]string)
 	return rec.Result()
 }
 
+func TestFilesRefuseAPathThatNamesNothing(t *testing.T) {
+	seed := t.TempDir()
+	if err := os.WriteFile(filepath.Join(seed, "file.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, api := start(t, runs.Options{SeedDir: seed})
+	for _, endpoint := range []string{"/api/files", "/api/files/content"} {
+		for query, want := range map[string]int{
+			"?path=/file.txt/sub": http.StatusNotFound,
+			"?path=/a%00b":        http.StatusBadRequest,
+		} {
+			if code, body := call(t, api, "GET", endpoint+query, ""); code != want {
+				t.Errorf("GET %s%s = %d %v, want %d", endpoint, query, code, body, want)
+			}
+		}
+	}
+}
+
 func TestFilesAreAConflictWhenSessionsPassThrough(t *testing.T) {
 	_, api := start(t, runs.Options{Upstream: &runs.Upstream{Address: "staging.example.com:22", Open: func(context.Context) (io.ReadWriteCloser, error) {
 		return nil, errors.New("not used")

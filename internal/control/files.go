@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nebarg/sftpit/internal/runs"
@@ -118,6 +119,8 @@ func queryPath(r *http.Request, def string) (string, error) {
 		return def, nil
 	case name == "":
 		return "", errors.New("path is required: the file's absolute path")
+	case strings.ContainsRune(name, 0):
+		return "", errors.New("path must not contain a NUL byte")
 	case !path.IsAbs(name):
 		return "", fmt.Errorf("path %q is not absolute", name)
 	}
