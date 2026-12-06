@@ -352,6 +352,10 @@ type reading struct {
 	filesDir string
 	envFiles []string
 	secrets  secretLookup
+
+	// listed are the users that come from outside the file, as they are
+	// used.
+	listed []listedUser
 }
 
 // read reads the configuration as Load does, but does not check that every
@@ -454,7 +458,7 @@ func read(opts Options) (*reading, error) {
 		return nil, err
 	}
 	cfg.Scenario = opts.Scenario
-	return &reading{cfg: cfg, file: f, dir: dir, filesDir: filesDir, envFiles: envFiles, secrets: secrets}, nil
+	return &reading{cfg: cfg, file: f, dir: dir, filesDir: filesDir, envFiles: envFiles, secrets: secrets, listed: listed}, nil
 }
 
 // serveMountedHomes sets cfg to serve the mounted home directory itself, if

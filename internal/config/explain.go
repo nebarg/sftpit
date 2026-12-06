@@ -97,6 +97,12 @@ func (r *reading) header(configFile string) string {
 	if r.cfg.DefaultCredentials {
 		fmt.Fprintf(&b, "#\n# No users are configured, so sftpit accepts the user %s with the password %s.\n", DefaultUser, DefaultPassword)
 	}
+	if len(r.listed) > 0 {
+		b.WriteString("#\n# Users given outside this file, which are not written below, so give them\n# again wherever this configuration is used:\n")
+	}
+	for _, u := range r.listed {
+		fmt.Fprintf(&b, "#   %s: from %s\n", u.name, u.source)
+	}
 	names := slices.Sorted(maps.Keys(referencedSecrets(r.file.Users, r.cfg.Upstream)))
 	if len(names) > 0 {
 		b.WriteString("#\n# Secrets, whose values are never shown:\n")

@@ -26,6 +26,10 @@ const usersEnv = "SFTP_USERS"
 type listedUser struct {
 	name, password string
 
+	// source is where the user was given: a file, the command line or
+	// SFTP_USERS.
+	source string
+
 	// uid and gid are the IDs given, or nil.
 	uid, gid *int
 
@@ -105,6 +109,9 @@ func listedUsers(file string, entries []string, lookupEnv func(string) (string, 
 		if err != nil {
 			return nil, err
 		}
+		for i := range fromFile {
+			fromFile[i].source = file
+		}
 		users = fromFile
 	}
 	for _, entry := range entries {
@@ -112,6 +119,7 @@ func listedUsers(file string, entries []string, lookupEnv func(string) (string, 
 		if err != nil {
 			return nil, err
 		}
+		u.source = "the command line"
 		users = append(users, u)
 	}
 	listed, _ := lookupEnv(usersEnv)
@@ -120,6 +128,7 @@ func listedUsers(file string, entries []string, lookupEnv func(string) (string, 
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", usersEnv, err)
 		}
+		u.source = usersEnv
 		users = append(users, u)
 	}
 	return users, nil

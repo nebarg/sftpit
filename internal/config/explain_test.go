@@ -159,6 +159,45 @@ users:
 	}
 }
 
+func TestExplainSaysWhereUsersOutsideTheFileComeFrom(t *testing.T) {
+	dir := t.TempDir()
+	usersFile := testutil.WriteFile(t, filepath.Join(dir, "users.conf"), "carol:secret\n# nobody\n")
+	config := testutil.WriteFile(t, filepath.Join(dir, "sftpit.yaml"), `schema_version: 1
+users:
+  - {name: own, password_env: OWN}
+policy:
+  read_only:
+    - {path_prefix: /in, users: [alice]}
+`)
+	opts := Options{ConfigFile: config, UsersFile: usersFile, Users: []string{"bob:pw2"}, LookupEnv: fakeEnv{"OWN": "x", "SFTP_USERS": "alice:pw1 own:ignored"}.lookup}
+	explained, err := Explain(opts)
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	want := "# Users given outside this file, which are not written below, so give them\n" +
+		"# again wherever this configuration is used:\n" +
+		"#   carol: from " + usersFile + "\n" +
+		"#   bob: from the command line\n" +
+		"#   alice: from SFTP_USERS\n"
+	if !strings.Contains(string(explained), want) {
+		t.Errorf("Explain wrote\n%s\nwant it to hold\n%s", explained, want)
+	}
+	for _, secret := range []string{"pw1", "pw2", "secret", "ignored"} {
+		if strings.Contains(string(explained), secret) {
+			t.Errorf("Explain shows the password %q:\n%s", secret, explained)
+		}
+	}
+
+	plain := testutil.WriteFile(t, filepath.Join(dir, "plain.yaml"), "schema_version: 1\nusers:\n  - {name: own, password_env: OWN}\n")
+	withoutListed, err := Explain(Options{ConfigFile: plain, LookupEnv: fakeEnv{"OWN": "x"}.lookup})
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if strings.Contains(string(withoutListed), "Users given outside") {
+		t.Errorf("Explain mentions users given outside the file when there are none:\n%s", withoutListed)
+	}
+}
+
 func TestExplainStillRejectsInvalidConfigurations(t *testing.T) {
 	config := testutil.WriteFile(t, filepath.Join(t.TempDir(), "sftpit.yaml"), "schema_version: 1\nscenarios:\n  s:\n    faults:\n      - {steps: [upload], do: refuse}\n")
 	if _, err := Explain(Options{ConfigFile: config, LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), `there is no step "upload"`) {
