@@ -339,8 +339,8 @@ type Attempt struct {
 	Numbers []uint64
 }
 
-// check reports a rule that the engine cannot apply as written.
-func (r Rule) check() error {
+// Check reports a rule that the engine cannot apply as written.
+func (r Rule) Check() error {
 	m := r.Match
 	if len(m.Operations) == 0 && !r.timedBySession() {
 		return errors.New("needs at least one operation")

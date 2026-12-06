@@ -92,6 +92,7 @@ func TestTheAPIRefusesFaultsThatCannotWork(t *testing.T) {
 		{"POST", "/api/faults", `{"preset": "oops"}`, http.StatusBadRequest, `there is no preset \"oops\"`},
 		{"POST", "/api/faults", `{"steps": ["remove"], "do": "refuse", "user": "nobody"}`, http.StatusBadRequest, `user \"nobody\" is not a configured user`},
 		{"POST", "/api/faults", `{"preset": "deletes_fail", "colour": "red"}`, http.StatusBadRequest, `unknown field \"colour\"`},
+		{"POST", "/api/faults", `{"preset": "deletes_fail", "folder": "outgoing"}`, http.StatusBadRequest, "folder must be an absolute path"},
 		{"PATCH", "/api/faults/nope", `{"on": true}`, http.StatusNotFound, "unknown fault"},
 		{"PATCH", "/api/faults/nope", `{}`, http.StatusBadRequest, "on is required"},
 		{"DELETE", "/api/faults/nope", ``, http.StatusNotFound, "unknown fault"},

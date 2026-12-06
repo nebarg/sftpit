@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -259,8 +260,18 @@ func (f Fault) fillIn() (Fault, error) {
 		f = f.withDefaults(p.Fault)
 	}
 	f.Name = orDefault(f.Name, "Custom fault")
+	f.Folder, f.File = cleanPath(f.Folder), cleanPath(f.File)
 	def, _ := actionFor(f.Do)
 	return f.withDefaults(def.defaults), nil
+}
+
+// cleanPath returns p without a trailing slash or other redundancy, if it
+// is absolute, and otherwise p, for compile to refuse.
+func cleanPath(p string) string {
+	if path.IsAbs(p) {
+		return path.Clean(p)
+	}
+	return p
 }
 
 // withDefaults returns f with the settings it leaves out taken from d.
@@ -347,6 +358,17 @@ var errorCodes = map[string]sftpwire.StatusCode{
 // error saying what is wrong with it.
 func (f Fault) compile() (faults.Rule, error) {
 	r := faults.Rule{Match: faults.Match{User: f.User}}
+	if f.Folder != "" && !path.IsAbs(f.Folder) {
+		return r, fmt.Errorf("folder must be an absolute path such as /outgoing, not %q", f.Folder)
+	}
+	if f.File != "" && !path.IsAbs(f.File) {
+		return r, fmt.Errorf("file must be an absolute path such as /outgoing/report.csv, not %q", f.File)
+	}
+	if f.Names != "" {
+		if err := checkNames(f.Names); err != nil {
+			return r, err
+		}
+	}
 	switch n := countSet(f.Folder != "", f.File != "", f.Names != ""); {
 	case n > 1:
 		return r, errors.New("choose one of folder, file and names")
@@ -381,6 +403,14 @@ func (f Fault) compile() (faults.Rule, error) {
 	if events && f.After {
 		return r, errors.New("connecting and logging in have no before or after")
 	}
+	if slices.Contains(f.Steps, "connect") && f.User != "" {
+		return r, errors.New("connecting comes before logging in, so there is no user to match; leave out user")
+	}
+	for i, step := range f.Steps {
+		if slices.Contains(f.Steps[:i], step) {
+			return r, fmt.Errorf("the step %q is listed twice", step)
+		}
+	}
 	if !known {
 		return r, fmt.Errorf("there is nothing to do called %q", f.Do)
 	}
@@ -397,10 +427,24 @@ func (f Fault) compile() (faults.Rule, error) {
 		}
 		r.Trigger = &faults.Trigger{Anchor: faults.Run, At: &faults.Range[time.Duration]{}}
 	}
+	if def.atOnce && len(f.Steps) == 0 && (f.User != "" || f.Percent != nil || f.Only != nil) {
+		return r, errors.New("a server that goes down at once goes down for everyone, every time; leave out user, percent and only")
+	}
 	if err := f.often(&r); err != nil {
 		return r, err
 	}
-	return r, nil
+	return r, r.Check()
+}
+
+// checkNames reports names that is not a file name or a pattern for one.
+func checkNames(names string) error {
+	if names == "." || names == ".." || strings.Contains(names, "/") || strings.Contains(names, "**") {
+		return fmt.Errorf("names must be a file name or a pattern such as *.csv, not %q; use folder to narrow to a folder", names)
+	}
+	if _, err := path.Match(names, ""); err != nil {
+		return fmt.Errorf("names %q is not a valid pattern: %w", names, err)
+	}
+	return nil
 }
 
 func (f Fault) refuse(events bool, when sftpproxy.When) (sftpproxy.Action, error) {

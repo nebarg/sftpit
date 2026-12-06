@@ -330,7 +330,7 @@ func Check(rules []Rule) error {
 			return fmt.Errorf("faults: rule ID %q is used twice", r.ID)
 		}
 		ids[r.ID] = true
-		if err := r.check(); err != nil {
+		if err := r.Check(); err != nil {
 			return fmt.Errorf("faults: rule %q: %w", r.ID, err)
 		}
 	}

@@ -51,6 +51,8 @@ func TestFaultsCompileToEngineRules(t *testing.T) {
 		{"dropped connections", Fault{Preset: "connection_drops"}, faults.Rule{Match: faults.Match{Operations: commands}, Action: sftpproxy.Drop{}}},
 		{"the server goes down at once", Fault{Preset: "server_goes_down"},
 			faults.Rule{Trigger: &faults.Trigger{Anchor: faults.Run, At: &faults.Range[time.Duration]{}}, Action: sftpproxy.ListenerDown{Duration: 30 * time.Second, CloseExisting: true}}},
+		{"the server goes down at once the first 3 times", Fault{Preset: "server_goes_down", First: new(uint64(3))},
+			faults.Rule{MaxTriggers: 3, Trigger: &faults.Trigger{Anchor: faults.Run, At: &faults.Range[time.Duration]{}}, Action: sftpproxy.ListenerDown{Duration: 30 * time.Second, CloseExisting: true}}},
 		{"logins fail", Fault{Preset: "logins_fail"}, faults.Rule{Match: faults.Match{Operations: ops(faults.Authenticate)}, Action: sftpproxy.Drop{}}},
 		{"a delete refused after it happens", Fault{Steps: []string{"remove"}, Do: "refuse", After: true},
 			faults.Rule{Match: removes, Action: sftpproxy.Fail{When: sftpproxy.After, Status: sftpwire.StatusFailure}}},
@@ -198,6 +200,18 @@ func TestFaultsRejectWhatTheyCannotDo(t *testing.T) {
 		{"less than a nanosecond of minutes", Fault{Preset: "deletes_fail", Minutes: new(1e-12)}, "minutes must be above 0"},
 		{"minutes beyond every number", Fault{Preset: "deletes_fail", Minutes: new(math.Inf(1))}, "minutes must be at most 10080"},
 		{"minutes just beyond the most", Fault{Preset: "deletes_fail", Minutes: new(10080.001)}, "minutes must be at most 10080"},
+		{"a relative folder", Fault{Preset: "deletes_fail", Folder: "outgoing"}, "folder must be an absolute path such as /outgoing"},
+		{"a relative file", Fault{Preset: "deletes_fail", File: "a/b.csv"}, "file must be an absolute path"},
+		{"names with a folder", Fault{Preset: "deletes_fail", Names: "dir/*.csv"}, "names must be a file name or a pattern such as *.csv"},
+		{"names with **", Fault{Preset: "deletes_fail", Names: "**/*.csv"}, "names must be a file name or a pattern such as *.csv"},
+		{"names that are a broken pattern", Fault{Preset: "deletes_fail", Names: "[bad"}, `names "[bad" is not a valid pattern`},
+		{"names that are the current folder", Fault{Preset: "deletes_fail", Names: "."}, "names must be a file name or a pattern"},
+		{"names that are the parent folder", Fault{Preset: "deletes_fail", Names: ".."}, "names must be a file name or a pattern"},
+		{"a step listed twice", Fault{Steps: []string{"remove", "remove"}, Do: "refuse"}, `the step "remove" is listed twice`},
+		{"connecting for a user", Fault{Steps: []string{"connect"}, Do: "drop", User: "test"}, "connecting comes before logging in, so there is no user to match"},
+		{"a down at once for a user", Fault{Preset: "server_goes_down", User: "test"}, "goes down for everyone"},
+		{"a down at once some of the time", Fault{Preset: "server_goes_down", Percent: new(50.0)}, "leave out user, percent and only"},
+		{"a down at once only one time", Fault{Preset: "server_goes_down", Only: new(uint64(1))}, "leave out user, percent and only"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -216,6 +230,21 @@ func TestFaultsRejectWhatTheyCannotDo(t *testing.T) {
 	}
 	if !errors.Is(err, ErrInvalidFault) {
 		t.Errorf("Rule error = %v, want ErrInvalidFault", err)
+	}
+}
+
+func TestAFolderOrFileResolvesToItsCleanPath(t *testing.T) {
+	got, err := Fault{Preset: "deletes_fail", Folder: "/outgoing/"}.Resolve()
+	if err != nil || got.Folder != "/outgoing" {
+		t.Errorf("Resolve of /outgoing/ = %q, %v; want /outgoing", got.Folder, err)
+	}
+	got, err = Fault{Preset: "deletes_fail", File: "/a//b/../c.csv"}.Resolve()
+	if err != nil || got.File != "/a/c.csv" {
+		t.Errorf("Resolve of /a//b/../c.csv = %q, %v; want /a/c.csv", got.File, err)
+	}
+	_, rule, err := Fault{Preset: "deletes_fail", Folder: "/outgoing/"}.Compile(testUsers)
+	if err != nil || rule.Match.Path.Pattern != "/outgoing" {
+		t.Errorf("Compile of /outgoing/ gives the path %q, %v; want /outgoing", rule.Match.Path.Pattern, err)
 	}
 }
 
