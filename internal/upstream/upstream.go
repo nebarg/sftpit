@@ -57,8 +57,9 @@ type Config struct {
 	OwnHostKeys []ssh.PublicKey
 
 	// LegacyAlgorithms adds the key exchanges, ciphers and MACs that
-	// golang.org/x/crypto/ssh marks as insecure to those offered, after
-	// the others, for servers too old to negotiate anything else.
+	// golang.org/x/crypto/ssh marks as insecure to those offered, and the
+	// SHA-1 ssh-rsa host key signature, after the others, for servers too
+	// old to negotiate anything else.
 	LegacyAlgorithms bool
 }
 
@@ -96,7 +97,7 @@ func Connect(ctx context.Context, cfg Config) (*Upstream, error) {
 	u := &Upstream{cfg: cfg, auth: auth, check: check}
 
 	var offered []ssh.PublicKey
-	for _, algorithms := range hostKeyTypes {
+	for _, algorithms := range hostKeyTypes(cfg.LegacyAlgorithms) {
 		channel, key, err := u.open(ctx, algorithms)
 		var negotiation *ssh.AlgorithmNegotiationError
 		switch {

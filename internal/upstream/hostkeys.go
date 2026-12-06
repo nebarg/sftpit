@@ -12,13 +12,21 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// hostKeyTypes are the host key algorithms of each type of key, to offer
+// hostKeyTypes returns the host key algorithms of each type of key, to offer
 // one type at a time. A server offers only one of its host keys in a
-// handshake, so a trusted key of another type is found by asking again.
-var hostKeyTypes = [][]string{
-	{ssh.KeyAlgoED25519},
-	{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
-	{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
+// handshake, so a trusted key of another type is found by asking again. The
+// SHA-1 ssh-rsa signature is last of the RSA ones, and only if legacy is
+// set.
+func hostKeyTypes(legacy bool) [][]string {
+	rsa := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	if legacy {
+		rsa = append(rsa, ssh.KeyAlgoRSA)
+	}
+	return [][]string{
+		{ssh.KeyAlgoED25519},
+		{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
+		rsa,
+	}
 }
 
 // errUntrusted is returned by a hostKeyCheck for a key it does not trust.

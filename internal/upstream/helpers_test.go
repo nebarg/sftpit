@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
@@ -112,6 +113,28 @@ func startLegacyServer(t *testing.T) string {
 	return startSSHServer(t, cfg, nil)
 }
 
+// startSHA1OnlyServer starts an SFTP server, which testUser logs in to with
+// testPassword, whose only host key is an RSA key that signs with SHA-1
+// ssh-rsa alone, and returns its address and key.
+func startSHA1OnlyServer(t *testing.T) (string, ssh.Signer) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err = ssh.NewSignerWithAlgorithms(signer.(ssh.AlgorithmSigner), []string{ssh.KeyAlgoRSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := passwordLogin()
+	cfg.AddHostKey(signer)
+	return serveSSHOn(t, cfg, nil), signer
+}
+
 // startNoisyServer starts an SFTP server, which testUser logs in to with
 // testPassword, that writes size bytes to the stderr of each SFTP session
 // before it serves SFTP, and returns its address.
@@ -145,6 +168,12 @@ func passwordLogin() *ssh.ServerConfig {
 func startSSHServer(t *testing.T, cfg *ssh.ServerConfig, subsystem func(ssh.Channel)) string {
 	t.Helper()
 	cfg.AddHostKey(hostKeys[0])
+	return serveSSHOn(t, cfg, subsystem)
+}
+
+// serveSSHOn is startSSHServer for a cfg that has its host keys already.
+func serveSSHOn(t *testing.T, cfg *ssh.ServerConfig, subsystem func(ssh.Channel)) string {
+	t.Helper()
 	if subsystem == nil {
 		handler := sftp.InMemHandler()
 		subsystem = func(channel ssh.Channel) { _ = inMemorySFTP(handler)(context.Background(), nil, channel) }

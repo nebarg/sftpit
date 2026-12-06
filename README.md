@@ -260,7 +260,7 @@ By default sftpit serves SFTP on `127.0.0.1:2122` and the dashboard and API on `
 | Flag | Effect |
 |---|---|
 | `--sftp-listen ADDR`, `--http-listen ADDR` | Listen elsewhere. Addresses must be loopback, such as `127.0.0.1:2200`, except in a container. Port `0` picks a free port. |
-| `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise, and the older key exchanges and ciphers when connecting to an `--upstream` server. Off by default. |
+| `--legacy-algorithms` | Also offer older key exchanges, ciphers and the SHA-1 RSA host key signature, for old clients that cannot connect otherwise, and, when connecting to an `--upstream` server, the older key exchanges, ciphers and MACs and the SHA-1 RSA host key signature. Off by default. |
 | `--seed-dir DIR` | Start with a copy of the files in `DIR`, which a reset restores. |
 | `--files-dir DIR` | Serve the files in `DIR` and keep what clients write there, as a real server would. |
 | `--upstream ADDR` | Pass every session through to another SFTP server, such as a staging server, instead of serving files. See [Passing sessions through to another server](#passing-sessions-through-to-another-server). |

@@ -178,6 +178,24 @@ func TestConnectOffersInsecureAlgorithmsOnlyWhenAsked(t *testing.T) {
 	roundTrip(t, connect(t, cfg), "/file")
 }
 
+func TestConnectAcceptsASHA1HostKeySignatureOnlyWhenAsked(t *testing.T) {
+	addr, key := startSHA1OnlyServer(t)
+	cfg := upstream.Config{
+		Address:  addr,
+		User:     testUser,
+		Password: testPassword,
+		HostKey:  ssh.FingerprintSHA256(key.PublicKey()),
+	}
+
+	_, err := upstream.Connect(t.Context(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "offers no type of host key that sftpit supports") {
+		t.Fatalf("Connect without legacy algorithms returned %v, want the host key refused as unsupported", err)
+	}
+
+	cfg.LegacyAlgorithms = true
+	roundTrip(t, connect(t, cfg), "/file")
+}
+
 func TestConnectReportsARefusedLogin(t *testing.T) {
 	ln := listen(t)
 	startServer(t, ln, hostKeys, newKey(t), sshfront.Hooks{})
