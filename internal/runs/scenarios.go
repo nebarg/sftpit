@@ -49,9 +49,12 @@ func (m *Manager) SwitchScenario(name string, on bool) (Scenario, error) {
 	current := m.active()
 	named, err := m.opts.Scenarios.Get(name)
 	// A scenario whose file has gone, or no longer holds a valid scenario,
-	// can still be turned off.
+	// can still be turned off. Only a saved scenario can lose its file.
 	if err != nil && (on || !isOn(current.faults, name)) {
 		return Scenario{}, err
+	}
+	if err != nil {
+		named.Source = config.Saved
 	}
 	named.Name = name
 	var specs []config.Fault

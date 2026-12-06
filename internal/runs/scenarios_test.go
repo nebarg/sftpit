@@ -163,8 +163,8 @@ func TestAScenarioWhoseFileHasGoneCanStillBeTurnedOff(t *testing.T) {
 	if err := os.Remove(saved.Path); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := m.SwitchScenario("partner", false); err != nil || s.On || s.Name != "partner" {
-		t.Errorf("SwitchScenario off = %+v, %v, want it off", s, err)
+	if s, err := m.SwitchScenario("partner", false); err != nil || s.On || s.Name != "partner" || s.Source != config.Saved {
+		t.Errorf("SwitchScenario off = %+v, %v, want it off and saved", s, err)
 	}
 	if got := m.Faults(); len(got) != 0 {
 		t.Errorf("the run's faults are %+v, want none", got)
