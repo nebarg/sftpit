@@ -1,6 +1,7 @@
 package control_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/control"
+	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/runs"
 )
 
@@ -152,6 +154,24 @@ func send(t *testing.T, api http.Handler, method, path, body string) (int, strin
 	rec := httptest.NewRecorder()
 	api.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
+}
+
+func TestActivityKeepsTheNameOfAFaultRemovedSince(t *testing.T) {
+	m, api := start(t, runs.Options{})
+	if code, body := call(t, api, "POST", "/api/faults", `{"preset": "deletes_fail"}`); code != http.StatusCreated {
+		t.Fatalf("POST /api/faults = %d %v", code, body)
+	}
+	id := uint32(1)
+	m.Events().Record(events.Event{Kind: events.FaultInjected, Connection: 1, Session: 1, RequestID: &id, Request: "SSH_FXP_REMOVE", Path: "/a", Rule: "deletes-fail-1", Fault: &events.Fault{Type: "fail"}})
+	m.Events().Record(events.Event{Kind: events.Operation, Connection: 1, Session: 1, RequestID: &id, Request: "SSH_FXP_REMOVE", Path: "/a", Reply: "SSH_FX_PERMISSION_DENIED", Rule: "deletes-fail-1"})
+	if code, _ := send(t, api, "DELETE", "/api/faults/deletes-fail-1", ""); code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d, want 204", code)
+	}
+
+	code, body := call(t, api, "GET", "/api/activity", "")
+	if got := fmt.Sprint(body["lines"]); code != http.StatusOK || !strings.Contains(got, "Deletes fail") {
+		t.Errorf("GET /api/activity = %d %s, want a line naming the removed fault", code, got)
+	}
 }
 
 func TestActivityRefusesABadLimit(t *testing.T) {

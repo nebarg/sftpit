@@ -77,6 +77,19 @@ func TestAScenarioTurnsItsFaultsOnAndOff(t *testing.T) {
 	}
 }
 
+func TestAScenarioFaultKeepsItsNameOnceTheScenarioIsOff(t *testing.T) {
+	m := newManager(t, Options{Scenarios: testScenarios(t)})
+	if _, err := m.SwitchScenario("unreliable-moderate", true); err != nil {
+		t.Fatalf("SwitchScenario on: %v", err)
+	}
+	if _, err := m.SwitchScenario("unreliable-moderate", false); err != nil {
+		t.Fatalf("SwitchScenario off: %v", err)
+	}
+	if got := m.FaultNames()["slow-commands-1"]; got == "" {
+		t.Errorf("FaultNames = %v, want the name of the scenario's slow-commands-1", m.FaultNames())
+	}
+}
+
 func TestSwitchScenarioRefusesAnUnknownName(t *testing.T) {
 	m, _ := startManager(t, Options{Scenarios: testScenarios(t)})
 	for _, on := range []bool{true, false} {

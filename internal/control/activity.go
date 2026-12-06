@@ -40,11 +40,7 @@ func (a *api) activity(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	page := a.runs.Events().Events()
-	names := make(map[string]string)
-	for _, f := range a.runs.Faults() {
-		names[f.ID] = f.Spec.Name
-	}
-	lines := activity.Lines(page.Events, names)
+	lines := activity.Lines(page.Events, a.runs.FaultNames())
 	lines = lines[max(0, len(lines)-limit):]
 	writeJSON(w, http.StatusOK, Activity{Lines: lines, LastEvent: page.Last, Partial: page.First > 1})
 }

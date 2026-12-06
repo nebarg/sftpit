@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -50,6 +51,14 @@ func (m *Manager) Faults() []Fault {
 		described[i] = describeFault(f, counts)
 	}
 	return described
+}
+
+// FaultNames returns the names of every fault added to the current run, by
+// ID, including those since removed. A reset forgets them.
+func (m *Manager) FaultNames() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.current.faultNames)
 }
 
 // Fault returns the current run's fault id, or fails with ErrUnknownFault.

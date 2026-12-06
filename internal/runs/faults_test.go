@@ -2,6 +2,7 @@ package runs
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -16,6 +17,30 @@ import (
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/testutil"
 )
+
+func TestFaultNamesOutliveTheirFaultsUntilAReset(t *testing.T) {
+	m := newManager(t, Options{})
+	added, err := m.AddFault(config.Fault{Preset: "deletes_fail"})
+	if err != nil {
+		t.Fatalf("AddFault: %v", err)
+	}
+	if _, err := m.AddFault(config.Fault{Name: "Mine", Preset: "renames_fail"}); err != nil {
+		t.Fatalf("AddFault: %v", err)
+	}
+	if err := m.RemoveFaults(); err != nil {
+		t.Fatalf("RemoveFaults: %v", err)
+	}
+	want := map[string]string{added.ID: "Deletes fail", "mine-2": "Mine"}
+	if got := m.FaultNames(); !maps.Equal(got, want) {
+		t.Errorf("FaultNames = %v, want %v", got, want)
+	}
+	if _, err := m.Reset(t.Context()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if got := m.FaultNames(); len(got) != 0 {
+		t.Errorf("after a reset, FaultNames = %v, want none", got)
+	}
+}
 
 func TestAFaultCanBeAddedSwitchedAndRemoved(t *testing.T) {
 	m, addr := startManager(t, Options{})

@@ -100,11 +100,12 @@ type Manager struct {
 	// holds resetting too takes it after resetting.
 	scenarioFiles sync.Mutex
 
-	// mu guards current, inReset and failed, and activeRun.faults, which
-	// change along with the run's rules under it, so that code holding mu
-	// sees the faults and the counts of their rules as of one moment. It is
-	// held only briefly. current and activeRun.faults also change only while
-	// resetting is held, so code holding resetting reads them without mu.
+	// mu guards current, inReset and failed, and activeRun.faults and
+	// activeRun.faultNames, which change along with the run's rules under
+	// it, so that code holding mu sees the faults and the counts of their
+	// rules as of one moment. It is held only briefly. current and
+	// activeRun.faults also change only while resetting is held, so code
+	// holding resetting reads them without mu.
 	mu      sync.Mutex
 	current *activeRun
 	// inReset is set while a reset is under way, and failed once one has
@@ -132,6 +133,11 @@ type activeRun struct {
 	// keep it once mu is released. lastFault numbers them.
 	faults    []plainFault
 	lastFault int
+
+	// faultNames are the names of every fault added to the run, by ID,
+	// including those since removed, so that activity on them keeps their
+	// names. They change under mu, with faults.
+	faultNames map[string]string
 }
 
 // closeFiles closes the run's files, if it has any.
@@ -266,6 +272,12 @@ func (m *Manager) replaceRules(current *activeRun, revision uint64, rules []faul
 	timers, err := current.rules.Replace(revision, rules)
 	if err == nil {
 		current.faults = list
+		if current.faultNames == nil {
+			current.faultNames = make(map[string]string)
+		}
+		for _, f := range list {
+			current.faultNames[f.id] = f.spec.Name
+		}
 	}
 	m.mu.Unlock()
 	if err != nil {
