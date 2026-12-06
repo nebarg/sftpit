@@ -102,10 +102,14 @@ export function faultBody(form) {
   if (form.preset) {
     body.preset = form.preset;
   } else {
-    if (!form.steps || form.steps.length === 0) {
+    const steps = form.steps ?? [];
+    // An outage with no steps takes the server down at once.
+    if (steps.length === 0 && form.do !== "down") {
       throw new Error("Choose at least one step.");
     }
-    body.steps = form.steps;
+    if (steps.length > 0) {
+      body.steps = steps;
+    }
     body.do = form.do;
     if ((form.do === "refuse" || form.do === "stop_partway") && form.error) {
       body.error = form.error;
@@ -146,6 +150,10 @@ function number(value, what) {
 // summarise returns a custom fault's body as a sentence, naming its steps
 // as steps, the catalogue GET /api/presets gives, names them.
 export function summarise(body, steps) {
+  if (body.do === "down" && !body.steps?.length) {
+    const outage = `The server goes offline at once for ${body.seconds ?? 30} s`;
+    return body.first === undefined ? `${outage}.` : `${outage}, ${oftenOf(body)}.`;
+  }
   const names = (body.steps ?? []).map((id) => steps.find((s) => s.id === id)?.name.toLowerCase() ?? id);
   const doing = names.length > 0 ? names.join(" or ") : "doing anything";
   const what = {

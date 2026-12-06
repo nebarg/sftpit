@@ -56,6 +56,9 @@ test("the forms' fields become the body of a new fault", () => {
   assert.deepEqual(faultBody({ steps: ["write"], do: "stop_partway", error: "", kb: "64" }), { steps: ["write"], do: "stop_partway", kb: 64 });
   assert.deepEqual(faultBody({ steps: ["write"], do: "wait", error: "failure", seconds: "1" }), { steps: ["write"], do: "wait", seconds: 1 });
   assert.throws(() => faultBody({ steps: [], do: "refuse" }), /Choose at least one step/);
+  assert.throws(() => faultBody({ do: "wait" }), /Choose at least one step/);
+  assert.deepEqual(faultBody({ steps: [], do: "down", seconds: "10", where: "any", often: "every" }), { do: "down", seconds: 10 });
+  assert.deepEqual(faultBody({ do: "down" }), { do: "down" });
   assert.throws(() => faultBody({ preset: "deletes_fail", where: "names", place: "" }), /Give the name pattern/);
   assert.throws(() => faultBody({ preset: "deletes_fail", often: "first", count: "lots" }), /How often must be a number/);
   assert.throws(() => faultBody({ preset: "slow_responses", seconds: " " }), /The seconds must be a number/);
@@ -74,6 +77,8 @@ test("a custom fault reads as a sentence", () => {
     "When the client is deleting a file or renaming or moving (/out/r.csv), refuse with “permission denied”, before the server carries out the request, every time.",
   );
   assert.equal(summarise({ steps: ["remove"], do: "wait", seconds: 2, after: true, first: 1 }, steps), "When the client is deleting a file (any file), wait 2 s, after the server carries out the request, first time only.");
+  assert.equal(summarise({ do: "down", seconds: 10 }, steps), "The server goes offline at once for 10 s.");
+  assert.equal(summarise({ steps: [], do: "down", first: 1 }, steps), "The server goes offline at once for 30 s, first time only.");
   const writes = [{ id: "write", name: "Writing file data" }];
   assert.equal(summarise({ steps: ["write"], do: "truncate", kb: 64 }, writes), "When the client is writing file data (any file), cut the file short after 64 KB, without an error, every time.");
   assert.equal(summarise({ steps: ["write"], do: "stop_partway", error: "failure", only: 1 }, writes), "When the client is writing file data (any file), stop after 32 KB, answering “failure”, only time number 1.");
