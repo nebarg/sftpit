@@ -315,6 +315,23 @@ func TestLines(t *testing.T) {
 `,
 		},
 		{
+			"a disconnection whose login has left the events",
+			[]events.Event{
+				{Kind: events.Disconnected, Connection: 1, User: "test"},
+			},
+			`1 disconnected ok
+`,
+		},
+		{
+			"a connection that closed before a login, with no fault",
+			[]events.Event{
+				{Kind: events.Connected, Connection: 1, Remote: "127.0.0.1:50001"},
+				{Kind: events.Disconnected, Connection: 1},
+			},
+			`2 connection_failed ok remote=127.0.0.1:50001
+`,
+		},
+		{
 			"a login that a fault ended",
 			append(login(),
 				fault(1, 0, "authenticate", "", "logins", "close_connection"),

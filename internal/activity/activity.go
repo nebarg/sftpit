@@ -268,6 +268,12 @@ func (b *builder) disconnected(e events.Event) {
 	c := b.connection(e.Connection)
 	delete(b.conns, e.Connection)
 	if c.line == nil {
+		// A user means the client logged in, whose event has left the
+		// recorder since, so the start of the connection is unknown.
+		if e.User != "" && c.fault == nil {
+			b.newLine(e, "disconnected").Remote = c.remote
+			return
+		}
 		l := b.newLine(e, "connection_failed")
 		l.Remote = c.remote
 		if c.fault != nil {
