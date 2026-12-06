@@ -185,7 +185,7 @@ Every request that changes something must include the `Sftpit-Control` header, w
 | `PUT /api/scenarios/{name}` | Saves a scenario as a file: `{"description": "...", "faults": [...]}`. If it is on, its faults are replaced with the new ones. Built-in and configured scenarios can't be changed (409). |
 | `DELETE /api/scenarios/{name}` | Deletes a saved scenario and removes its faults, answering 204. |
 | `POST /api/reset` | Removes every fault, scenarios' included, disconnects every client and restores the starting files, unless the files are kept, answering 204. |
-| `POST /api/release` | Releases the requests `hold` faults are holding and the connections `freeze` faults are freezing. |
+| `POST /api/release` | Releases the requests `hold` faults are holding and the connections `freeze` faults are freezing, and answers with the status, as `GET /api/status` does, once they have ended, or after one second. |
 | `GET /api/activity` | What clients did, as lines. `?limit=N` gives the latest N, 500 by default. |
 | `GET /api/files` | The server's files, with sizes, modes and times, in `files`, and the starting files that clients deleted or moved, with their sizes, in `deleted`. `?path=/folder` lists one folder and what is in it; `?hash=true` adds SHA-256 hashes. Answers 409 when sessions pass through to another server. |
 | `GET /api/files/content?path=…` | Downloads one file. Answers 409 when sessions pass through to another server. |

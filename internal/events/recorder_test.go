@@ -1,12 +1,15 @@
 package events_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nebarg/sftpit/internal/events"
+	"github.com/nebarg/sftpit/internal/testutil"
 )
 
 func TestRecorderNumbersAndTimesEachEvent(t *testing.T) {
@@ -56,6 +59,41 @@ func TestRecorderCountsWaits(t *testing.T) {
 	// The counts outlast the events, which the recorder has no room for.
 	if stalls, freezes := r.Waiting("stall"), r.Waiting("freeze_connection"); stalls != 1 || freezes != 0 {
 		t.Errorf("waiting: %d stalls and %d freezes, want 1 and 0", stalls, freezes)
+	}
+}
+
+func TestAwaitEndsWaitsForTheWaitsInProgressAtItsMark(t *testing.T) {
+	r := events.NewRecorder(time.Now(), 10)
+	stall := &events.Fault{Type: "stall"}
+	r.Record(events.Event{Kind: events.FaultInjected, Fault: stall})
+	r.Record(events.Event{Kind: events.FaultInjected, Fault: stall})
+	mark := r.Mark("stall")
+
+	awaited := make(chan error, 1)
+	go func() { awaited <- r.AwaitEnds(context.Background(), mark) }()
+	r.Record(events.Event{Kind: events.FaultEnded, Fault: stall})
+	// A delay that ends does not count, and a stall that begins after the
+	// mark is not awaited.
+	r.Record(events.Event{Kind: events.FaultEnded, Fault: &events.Fault{Type: "delay"}})
+	r.Record(events.Event{Kind: events.FaultInjected, Fault: stall})
+	select {
+	case err := <-awaited:
+		t.Fatalf("AwaitEnds returned %v with a wait still in progress", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	r.Record(events.Event{Kind: events.FaultEnded, Fault: stall})
+	if err := testutil.Receive(t, awaited); err != nil {
+		t.Errorf("AwaitEnds = %v, want nil once both ended", err)
+	}
+}
+
+func TestAwaitEndsGivesUpWhenItsContextIsDone(t *testing.T) {
+	r := events.NewRecorder(time.Now(), 10)
+	r.Record(events.Event{Kind: events.FaultInjected, Fault: &events.Fault{Type: "stall"}})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := r.AwaitEnds(ctx, r.Mark("stall")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("AwaitEnds = %v, want the deadline exceeded", err)
 	}
 }
 

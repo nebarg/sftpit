@@ -1,6 +1,7 @@
 package events
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -20,6 +21,10 @@ type Recorder struct {
 	next uint64
 	// waiting counts the faults whose waits are in progress, by type.
 	waiting map[FaultType]int
+	// ended counts the waits that have ended, and changed is closed and
+	// replaced each time one does.
+	ended   map[FaultType]uint64
+	changed chan struct{}
 }
 
 // NewRecorder returns a recorder for a run that started at start, which
@@ -30,6 +35,8 @@ func NewRecorder(start time.Time, limit int) *Recorder {
 		limit:   limit,
 		next:    1,
 		waiting: make(map[FaultType]int),
+		ended:   make(map[FaultType]uint64),
+		changed: make(chan struct{}),
 	}
 }
 
@@ -57,6 +64,9 @@ func (r *Recorder) count(e Event) {
 		r.waiting[e.Fault.Type]++
 	case e.Kind == FaultEnded:
 		r.waiting[e.Fault.Type]--
+		r.ended[e.Fault.Type]++
+		close(r.changed)
+		r.changed = make(chan struct{})
 	}
 }
 
@@ -89,4 +99,53 @@ func (r *Recorder) Waiting(typ FaultType) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.waiting[typ]
+}
+
+// Mark is the waits of some types in progress, and those that had ended, at
+// one moment.
+type Mark struct {
+	types          []FaultType
+	waiting, ended uint64
+}
+
+// Mark returns the waits of faults of the types typ in progress now.
+func (r *Recorder) Mark(typ ...FaultType) Mark {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := Mark{types: typ}
+	for _, t := range typ {
+		m.waiting += uint64(max(0, r.waiting[t]))
+	}
+	m.ended = r.endedOf(typ)
+	return m
+}
+
+// endedOf returns how many waits of the types typ have ended. r.mu must be
+// held.
+func (r *Recorder) endedOf(typ []FaultType) uint64 {
+	var n uint64
+	for _, t := range typ {
+		n += r.ended[t]
+	}
+	return n
+}
+
+// AwaitEnds waits until as many waits of m's types have ended since m as
+// were in progress at it, or until ctx is done, and returns ctx's error in
+// that case. Waits that begin after m do not add to the number awaited, but
+// one of them that ends may count towards it.
+func (r *Recorder) AwaitEnds(ctx context.Context, m Mark) error {
+	for {
+		r.mu.Lock()
+		done, changed := r.endedOf(m.types)-m.ended >= m.waiting, r.changed
+		r.mu.Unlock()
+		if done {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }

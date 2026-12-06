@@ -203,3 +203,32 @@ func readBytes(t *testing.T, f *sftp.File, n int) {
 		t.Fatalf("read %d bytes: %v", n, err)
 	}
 }
+
+func TestReleaseStallsReturnsOnceTheStatusNoLongerCountsWhatItReleased(t *testing.T) {
+	stuck := faults.Rule{ID: "stuck", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Stall{When: sftpproxy.Before, Limit: time.Minute}}
+	frozen := connectRule(sftpproxy.Freeze{Limit: time.Minute})
+	m, addr := startManager(t, Options{})
+	withRules(t, m, stuck, frozen)
+
+	raw, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer raw.Close()
+	awaitEvent(t, m.Events(), events.FaultInjected)
+	m.ReleaseStalls()
+	if s := m.Status(); s.Frozen != 0 {
+		t.Errorf("status right after releasing a freeze: %d frozen, want 0", s.Frozen)
+	}
+
+	if _, err := changeRules(m, 2, []faults.Rule{stuck}); err != nil {
+		t.Fatalf("changeRules: %v", err)
+	}
+	c, _ := dialSFTP(t, addr)
+	go func() { _, _ = c.Stat("/") }()
+	awaitFired(t, m, "stuck", 1)
+	m.ReleaseStalls()
+	if s := m.Status(); s.Stalled != 0 {
+		t.Errorf("status right after releasing a stall: %d stalled, want 0", s.Stalled)
+	}
+}

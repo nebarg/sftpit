@@ -289,10 +289,22 @@ func (m *Manager) replaceRules(current *activeRun, revision uint64, rules []faul
 	return set, nil
 }
 
+// releaseWait is the longest ReleaseStalls waits for what it released.
+const releaseWait = time.Second
+
 // ReleaseStalls releases the stalls and freezes in progress in the current
-// run, as faults.Engine.ReleaseStalls does.
+// run, as faults.Engine.ReleaseStalls does, and returns once they have
+// recorded their ends, or after a second, so that Status no longer counts
+// them. Those that begin later are not waited for.
 func (m *Manager) ReleaseStalls() {
-	m.active().rules.ReleaseStalls()
+	run := m.active()
+	held := run.events.Mark(events.StallFault, events.FreezeConnectionFault)
+	run.rules.ReleaseStalls()
+	ctx, cancel := context.WithTimeout(context.Background(), releaseWait)
+	defer cancel()
+	if err := run.events.AwaitEnds(ctx, held); err != nil {
+		m.logger.Warn("released holds have not ended", "waited", releaseWait)
+	}
 }
 
 // Events returns the events of the current run.
