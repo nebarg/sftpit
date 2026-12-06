@@ -138,7 +138,12 @@ func (s *rawSession) handle(p sftpwire.Packet) string {
 
 func startRaw(t *testing.T, e *backend.Embedded) *rawSession {
 	t.Helper()
-	conn := e.Open("/", "", nil)
+	return startRawOn(t, e.Open("/", "", nil))
+}
+
+// startRawOn is startRaw for a session on conn.
+func startRawOn(t *testing.T, conn io.ReadWriteCloser) *rawSession {
+	t.Helper()
 	t.Cleanup(func() { conn.Close() })
 	s := &rawSession{t: t, conn: conn, in: bufio.NewReader(conn)}
 	if _, err := conn.Write(sftpwire.AppendInit(nil, sftpwire.Init{Version: 3})); err != nil {

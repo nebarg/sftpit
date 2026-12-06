@@ -377,7 +377,7 @@ func (h *handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	name := rootName(r.Filepath)
 	switch r.Method {
 	case "List":
-		return h.list(name)
+		return h.openDir(r.Filepath, name)
 	case "Stat":
 		info, err := h.root.Stat(name)
 		if err != nil {
@@ -394,6 +394,33 @@ func (h *handler) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
 		return nil, statusError(err)
 	}
 	return listerAt{info}, nil
+}
+
+// openDir lists the directory name, the virtual path path, as list does,
+// and counts it as an open file handle until the lister is closed, which
+// pkg/sftp does when the client closes the handle or the session ends.
+func (h *handler) openDir(path, name string) (sftp.ListerAt, error) {
+	if limit := h.usage.openHandle(); limit != nil {
+		return nil, h.usage.refuse(path, limit)
+	}
+	list, err := h.list(name)
+	if err != nil {
+		h.usage.closeHandle()
+		return nil, err
+	}
+	return &dirHandle{ListerAt: list, usage: h.usage}, nil
+}
+
+// dirHandle is the listing of an open directory handle.
+type dirHandle struct {
+	sftp.ListerAt
+	usage *usage
+}
+
+// Close releases the handle.
+func (d *dirHandle) Close() error {
+	d.usage.closeHandle()
+	return nil
 }
 
 // list lists the directory name, after . and .. as OpenSSH's sftp-server

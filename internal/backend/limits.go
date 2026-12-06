@@ -27,8 +27,8 @@ type Limits struct {
 	// root.
 	MaxFiles int64
 
-	// MaxOpenFiles bounds the file handles open at once, across all
-	// sessions.
+	// MaxOpenFiles bounds the file and directory handles open at once,
+	// across all sessions.
 	MaxOpenFiles int64
 }
 

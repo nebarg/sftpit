@@ -146,6 +146,40 @@ func TestLimitsRefuseRequestsThatWouldPassThem(t *testing.T) {
 	}
 }
 
+func TestDirectoryHandlesCountAgainstMaxOpenFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"a": "x"})
+	e := newBackendIn(t, dir, backend.Options{Limits: backend.Limits{MaxFileBytes: 10, MaxTotalBytes: 10, MaxFiles: 4, MaxOpenFiles: 2}, Logger: slog.New(slog.DiscardHandler)})
+
+	conn := e.Open("/", "", nil)
+	s := startRawOn(t, conn)
+	// A directory that cannot be listed gives its handle back.
+	s.wantStatus(&sftpwire.OpenDir{Path: "/missing"}, sftpwire.StatusNoSuchFile)
+	s.wantStatus(&sftpwire.OpenDir{Path: "/missing"}, sftpwire.StatusNoSuchFile)
+	first := s.handle(&sftpwire.OpenDir{Path: "/"})
+	s.handle(&sftpwire.OpenDir{Path: "/"})
+	s.wantStatus(&sftpwire.OpenDir{Path: "/"}, sftpwire.StatusFailure)
+	s.wantStatus(&sftpwire.Open{Path: "/a", Flags: sftpwire.OpenRead}, sftpwire.StatusFailure)
+
+	// A stat takes no handle.
+	if _, ok := s.send(&sftpwire.Stat{Path: "/a"}).(*sftpwire.AttrsReply); !ok {
+		t.Error("a stat with every handle open did not succeed")
+	}
+
+	s.wantStatus(&sftpwire.Close{Handle: first}, sftpwire.StatusOK)
+	s.handle(&sftpwire.OpenDir{Path: "/"})
+	s.wantStatus(&sftpwire.OpenDir{Path: "/"}, sftpwire.StatusFailure)
+
+	// Ending the session with the handles open frees them.
+	if err := conn.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	next := startRaw(t, e)
+	next.handle(&sftpwire.OpenDir{Path: "/"})
+	next.handle(&sftpwire.OpenDir{Path: "/"})
+	next.wantStatus(&sftpwire.OpenDir{Path: "/"}, sftpwire.StatusFailure)
+}
+
 func TestLimitsAllowRequestsUpToThem(t *testing.T) {
 	dir := t.TempDir()
 	var logs bytes.Buffer
@@ -218,10 +252,9 @@ func TestLimitsCountOpenFileHandlesAcrossSessions(t *testing.T) {
 	second := newClient(t, e, "/")
 	_, err = second.Open("/a")
 	assertStatus(t, err, sftpwire.StatusFailure)
-	// Directory handles hold no descriptor, so they do not count.
-	if _, err := second.ReadDir("/"); err != nil {
-		t.Errorf("ReadDir at the limit: %v", err)
-	}
+	// Directory handles count too, since each holds a listing in memory.
+	_, err = second.ReadDir("/")
+	assertStatus(t, err, sftpwire.StatusFailure)
 
 	// Ending a session closes the handles it left open.
 	first.Close()
