@@ -706,7 +706,7 @@ scenarios:
 	}
 }
 
-func TestServeTakesTheListenerDownAsTheRunStarts(t *testing.T) {
+func TestServeStartsWithTheOutageOfItsScenario(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "sftpit.yaml")
 	testutil.WriteFile(t, config, `schema_version: 1
 scenarios:
@@ -715,9 +715,9 @@ scenarios:
       - {preset: server_goes_down, seconds: 60}
 `)
 	s := startServe(t, "--config", config, "--scenario", "outage")
-	// The run starts with the outage, before serve announces itself.
+	// The outage begins before serve announces itself.
 	if want := `msg="injected fault" fault=listener_down when=timer duration=1m0s close_existing=true`; !strings.Contains(s.stderr.String(), want) {
-		t.Fatalf("serve did not take the listener down as the run started:\n%s", s.stderr.String())
+		t.Fatalf("serve did not take the listener down as it started:\n%s", s.stderr.String())
 	}
 	if conn, err := net.Dial("tcp", s.addr); !errors.Is(err, syscall.ECONNREFUSED) {
 		if err == nil {

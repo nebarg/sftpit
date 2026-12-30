@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 // scenarioNamed returns the scenario name from a GET /api/scenarios body.
@@ -21,7 +21,7 @@ func scenarioNamed(t *testing.T, body map[string]any, name string) map[string]an
 }
 
 func TestScenariosAreListedWithTheirFaults(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	code, body := call(t, api, "GET", "/api/scenarios", "")
 	if code != http.StatusOK {
 		t.Fatalf("GET /api/scenarios = %d %v", code, body)
@@ -50,7 +50,7 @@ func TestScenariosAreListedWithTheirFaults(t *testing.T) {
 }
 
 func TestAScenarioIsTurnedOnAndOff(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	code, body := call(t, api, "PATCH", "/api/scenarios/own", `{"on": true}`)
 	if code != http.StatusOK || body["on"] != true || body["name"] != "own" {
 		t.Fatalf("PATCH on = %d %v, want 200 and on", code, body)
@@ -67,7 +67,7 @@ func TestAScenarioIsTurnedOnAndOff(t *testing.T) {
 	if code, body := call(t, api, "PATCH", "/api/scenarios/own", `{"on": false}`); code != http.StatusOK || body["on"] != false {
 		t.Errorf("PATCH off = %d %v, want 200 and off", code, body)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("with own off, the faults are %+v, want none", got)
 	}
 
@@ -88,7 +88,7 @@ func TestAScenarioIsTurnedOnAndOff(t *testing.T) {
 }
 
 func TestAScenarioIsSavedAndDeleted(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	code, body := call(t, api, "PUT", "/api/scenarios/partner", `{"description": "Partner trouble.", "faults": [{"preset": "deletes_fail"}]}`)
 	want := map[string]any{
 		"name":        "partner",
@@ -130,7 +130,7 @@ func TestAScenarioIsSavedAndDeleted(t *testing.T) {
 	if code, got := send(t, api, "DELETE", "/api/scenarios/partner", ""); code != http.StatusNoContent {
 		t.Errorf("DELETE = %d %s, want 204", code, got)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("after deleting partner, the faults are %+v, want none", got)
 	}
 	if code, _ := call(t, api, "PATCH", "/api/scenarios/partner", `{"on": true}`); code != http.StatusNotFound {

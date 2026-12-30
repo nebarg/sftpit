@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"errors"
@@ -35,7 +35,7 @@ type Workspace struct {
 func NewWorkspace() (*Workspace, error) {
 	dir, err := os.MkdirTemp("", "sftpit-")
 	if err != nil {
-		return nil, fmt.Errorf("runs: create workspace: %w", err)
+		return nil, fmt.Errorf("server: create workspace: %w", err)
 	}
 	root, err := os.OpenRoot(dir)
 	if err == nil {
@@ -46,7 +46,7 @@ func NewWorkspace() (*Workspace, error) {
 	}
 	if err != nil {
 		os.RemoveAll(dir)
-		return nil, fmt.Errorf("runs: create workspace: %w", err)
+		return nil, fmt.Errorf("server: create workspace: %w", err)
 	}
 	return &Workspace{dir: dir, root: root}, nil
 }
@@ -63,24 +63,24 @@ func (w *Workspace) FilesDir() string { return filepath.Join(w.dir, filesDir) }
 
 // clearFiles deletes everything in FilesDir, and gives FilesDir back its
 // own mode and a fresh time, which clients can change, since it is the root
-// of their files. It keeps FilesDir itself, which the run's backend holds
+// of their files. It keeps FilesDir itself, which the epoch's backend holds
 // open.
 func (w *Workspace) clearFiles() error {
 	if err := w.root.Chmod(filesDir, filesMode); err != nil {
-		return fmt.Errorf("runs: clear the files: %w", err)
+		return fmt.Errorf("server: clear the files: %w", err)
 	}
 	entries, err := fs.ReadDir(w.root.FS(), filesDir)
 	if err != nil {
-		return fmt.Errorf("runs: clear the files: %w", err)
+		return fmt.Errorf("server: clear the files: %w", err)
 	}
 	for _, e := range entries {
 		if err := removeAll(w.root, path.Join(filesDir, e.Name())); err != nil {
-			return fmt.Errorf("runs: clear the files: %w", err)
+			return fmt.Errorf("server: clear the files: %w", err)
 		}
 	}
 	now := time.Now()
 	if err := w.root.Chtimes(filesDir, now, now); err != nil {
-		return fmt.Errorf("runs: clear the files: %w", err)
+		return fmt.Errorf("server: clear the files: %w", err)
 	}
 	return nil
 }
@@ -89,7 +89,7 @@ func (w *Workspace) clearFiles() error {
 func (w *Workspace) Close() error {
 	err := errors.Join(makeRemovable(w.root, "."), w.root.Close(), os.RemoveAll(w.dir))
 	if err != nil {
-		return fmt.Errorf("runs: close workspace: %w", err)
+		return fmt.Errorf("server: close workspace: %w", err)
 	}
 	return nil
 }

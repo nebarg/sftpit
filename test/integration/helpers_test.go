@@ -34,7 +34,7 @@ import (
 	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/faults"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
 	"github.com/nebarg/sftpit/internal/sftpwire"
 	"github.com/nebarg/sftpit/internal/sshfront"
@@ -85,37 +85,38 @@ const (
 
 var routes = []route{direct, proxied}
 
-// server is an SSH server over a run of its own, which starts with no files.
-type server struct {
+// testServer is an SFTP server for one test, which starts with no files.
+type testServer struct {
 	addr  string
 	port  string
 	files string
 
-	// runs serves the server's runs, unless the test wires its sessions by
-	// hand, and wait waits for the sessions it has started to finish.
-	runs *runs.Manager
-	wait func()
+	// sftpit is the server as sftpit serve runs it, or nil if the test wires
+	// its sessions by hand, and wait waits for the sessions it has started to
+	// finish.
+	sftpit *server.Server
+	wait   func()
 }
 
 // path returns where the server stores the file at the virtual path name.
-func (s *server) path(name string) string {
+func (s *testServer) path(name string) string {
 	return filepath.Join(s.files, filepath.FromSlash(name))
 }
 
 // waitForSessions waits until the server has finished every session it has
-// started, so that everything they log has been logged. A server that serves
-// runs ends its sessions first, as a reset does, which also ends an outage.
-func (s *server) waitForSessions() { s.wait() }
+// started, so that everything they log has been logged. If the server is
+// sftpit's, its sessions are ended first, as a reset ends them, which also
+// ends an outage.
+func (s *testServer) waitForSessions() { s.wait() }
 
-// counts returns what the rule id has done in the server's run.
-func (s *server) counts(id string) faults.Counts {
-	return s.runs.Rules().Counts[id]
+// counts returns what the server's rule id has done.
+func (s *testServer) counts(id string) faults.Counts {
+	return s.sftpit.Rules().Counts[id]
 }
 
-// releaseStalls releases the stalls and freezes in progress in the server's
-// run.
-func (s *server) releaseStalls() {
-	s.runs.ReleaseStalls()
+// releaseStalls releases the server's stalls and freezes in progress.
+func (s *testServer) releaseStalls() {
+	s.sftpit.ReleaseStalls()
 }
 
 // startServer starts a server that routes each session as via says, wired
@@ -123,15 +124,15 @@ func (s *server) releaseStalls() {
 // direct route, or faults chosen by a Go function. A proxied session goes
 // through the same handler as sftpit serve and runs with opts, logging
 // nothing unless opts has a Logger.
-func startServer(tb testing.TB, via route, opts sftpproxy.Options) *server {
+func startServer(tb testing.TB, via route, opts sftpproxy.Options) *testServer {
 	tb.Helper()
 	return startLimitedServer(tb, via, opts, config.DefaultLimits())
 }
 
-// startLimitedServer is startServer with limits on the run's files.
-func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits backend.Limits) *server {
+// startLimitedServer is startServer with limits on the server's files.
+func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits backend.Limits) *testServer {
 	tb.Helper()
-	workspace, err := runs.NewWorkspace()
+	workspace, err := server.NewWorkspace()
 	if err != nil {
 		tb.Fatalf("NewWorkspace: %v", err)
 	}
@@ -158,10 +159,10 @@ func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits
 		if opts.Logger == nil {
 			opts.Logger = logger
 		}
-		handler = runs.Handler(runs.EmbeddedOpener(embedded, nil), nil, config.Policy{}, opts)
+		handler = server.Handler(server.EmbeddedOpener(embedded, nil), nil, config.Policy{}, opts)
 	}
 	var sessions sync.WaitGroup
-	s := &server{files: workspace.FilesDir(), wait: sessions.Wait}
+	s := &testServer{files: workspace.FilesDir(), wait: sessions.Wait}
 	serveSession := handler
 	handler = func(ctx context.Context, conn *sshfront.Conn, channel io.ReadWriteCloser) error {
 		sessions.Add(1)
@@ -185,25 +186,25 @@ func startLimitedServer(tb testing.TB, via route, opts sftpproxy.Options, limits
 	return s
 }
 
-// startFaults starts runs, as sftpit serve does, adds faults to the first
-// run, as the API does, and logs to logger, or nowhere if it is nil.
-func startFaults(tb testing.TB, logger *slog.Logger, faults ...config.Fault) *server {
+// startFaults starts a server, as sftpit serve does, adds faults to it, as
+// the API does, and logs to logger, or nowhere if it is nil.
+func startFaults(tb testing.TB, logger *slog.Logger, faults ...config.Fault) *testServer {
 	tb.Helper()
-	m, srv := startRuns(tb, runs.Options{Logger: logger})
+	srv := startSftpit(tb, server.Options{Logger: logger})
 	for _, f := range faults {
-		if _, err := m.AddFault(f); err != nil {
+		if _, err := srv.sftpit.AddFault(f); err != nil {
 			tb.Fatalf("AddFault(%+v): %v", f, err)
 		}
 	}
 	return srv
 }
 
-// startRuns starts runs with opts, as sftpit serve does, and serves them.
-// The server is the test user's, with the default storage limits, and logs
-// nowhere, unless opts says otherwise.
-func startRuns(tb testing.TB, opts runs.Options) (*runs.Manager, *server) {
+// startSftpit starts a server with opts, as sftpit serve does. It is the test
+// user's, with the default storage limits, and logs nowhere, unless opts says
+// otherwise.
+func startSftpit(tb testing.TB, opts server.Options) *testServer {
 	tb.Helper()
-	workspace, err := runs.NewWorkspace()
+	workspace, err := server.NewWorkspace()
 	if err != nil {
 		tb.Fatalf("NewWorkspace: %v", err)
 	}
@@ -212,9 +213,9 @@ func startRuns(tb testing.TB, opts runs.Options) (*runs.Manager, *server) {
 			tb.Errorf("close the workspace: %v", err)
 		}
 	})
-	opts.Server.HostKeys = hostKeys
-	if opts.Server.Users == nil {
-		opts.Server.Users = testUsers()
+	opts.SSH.HostKeys = hostKeys
+	if opts.SSH.Users == nil {
+		opts.SSH.Users = testUsers()
 	}
 	if opts.Limits == (backend.Limits{}) {
 		opts.Limits = config.DefaultLimits()
@@ -222,28 +223,28 @@ func startRuns(tb testing.TB, opts runs.Options) (*runs.Manager, *server) {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	m, err := runs.Start(workspace, opts)
+	srv, err := server.Start(workspace, opts)
 	if err != nil {
-		tb.Fatalf("runs.Start: %v", err)
+		tb.Fatalf("server.Start: %v", err)
 	}
 	tb.Cleanup(func() {
-		if err := m.Close(); err != nil {
-			tb.Errorf("close the runs: %v", err)
+		if err := srv.Close(); err != nil {
+			tb.Errorf("close the server: %v", err)
 		}
 	})
-	s := &server{addr: serve(tb, m.Server()), files: m.FilesDir(), runs: m}
+	s := &testServer{addr: serve(tb, srv.SSH()), files: srv.FilesDir(), sftpit: srv}
 	// Pause waits for every connection's sessions to end, and Resume admits
 	// clients again.
 	s.wait = func() {
-		if err := m.Server().Pause(tb.Context()); err != nil {
+		if err := srv.SSH().Pause(tb.Context()); err != nil {
 			tb.Errorf("wait for the sessions: %v", err)
 		}
-		m.Server().Resume()
+		srv.SSH().Resume()
 	}
 	if _, s.port, err = net.SplitHostPort(s.addr); err != nil {
 		tb.Fatalf("SplitHostPort: %v", err)
 	}
-	return m, s
+	return s
 }
 
 // testUsers are the users of a server: the test user, with a password and
@@ -433,7 +434,7 @@ var connID = regexp.MustCompile(`conn=\d+ `)
 
 // assertHolds checks that the file at the virtual path name holds want, or
 // that there is no file there if want is nil.
-func assertHolds(t *testing.T, srv *server, name string, want []byte) {
+func assertHolds(t *testing.T, srv *testServer, name string, want []byte) {
 	t.Helper()
 	got, err := os.ReadFile(srv.path(name))
 	switch {
@@ -446,7 +447,7 @@ func assertHolds(t *testing.T, srv *server, name string, want []byte) {
 
 // pkgSFTPClient logs in to srv over SSH with pkg/sftp's client, using auth.
 // Closing the client closes the connection too.
-func pkgSFTPClient(tb testing.TB, srv *server, auth ssh.AuthMethod) *sshSFTPClient {
+func pkgSFTPClient(tb testing.TB, srv *testServer, auth ssh.AuthMethod) *sshSFTPClient {
 	tb.Helper()
 	conn, err := ssh.Dial("tcp", srv.addr, &ssh.ClientConfig{
 		User: testUser,
@@ -480,7 +481,7 @@ func (c *sshSFTPClient) Close() error {
 	return errors.Join(c.Client.Close(), c.conn.Close())
 }
 
-func transferWithOpenSSH(tb testing.TB, srv *server, work string, upload bool) {
+func transferWithOpenSSH(tb testing.TB, srv *testServer, work string, upload bool) {
 	tb.Helper()
 	sftpPath := openSSHOrSkip(tb)
 	batch := "get /orders.csv orders.csv\n"
@@ -522,7 +523,7 @@ func skipUnlessCaseSensitive(tb testing.TB) {
 
 // openSSH runs batch with the OpenSSH sftp client in work, adding options to
 // its command line, and returns everything it printed.
-func openSSH(tb testing.TB, sftpPath string, srv *server, work, batch string, options ...string) ([]byte, error) {
+func openSSH(tb testing.TB, sftpPath string, srv *testServer, work, batch string, options ...string) ([]byte, error) {
 	tb.Helper()
 	return openSSHCommand(tb, sftpPath, srv, work, batch, options...).CombinedOutput()
 }
@@ -530,7 +531,7 @@ func openSSH(tb testing.TB, sftpPath string, srv *server, work, batch string, op
 // openSSHCommand returns the command with which openSSH runs batch. Its
 // setup can fail the test, so it runs on the test's goroutine, and the
 // command can then run on another.
-func openSSHCommand(tb testing.TB, sftpPath string, srv *server, work, batch string, options ...string) *exec.Cmd {
+func openSSHCommand(tb testing.TB, sftpPath string, srv *testServer, work, batch string, options ...string) *exec.Cmd {
 	tb.Helper()
 	dir := tb.TempDir()
 	keyFile := writeClientKey(tb, dir)

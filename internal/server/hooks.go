@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"context"

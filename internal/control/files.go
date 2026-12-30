@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
-// File describes a file or directory of a run in a reply.
+// File describes a file or directory of the server's in a reply.
 type File struct {
 	Path    string    `json:"path"`
 	Type    string    `json:"type"`
@@ -43,7 +43,7 @@ func (a *api) files(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	files, deleted, err := a.runs.Files(name, hash)
+	files, deleted, err := a.srv.Files(name, hash)
 	if err != nil {
 		writeError(w, fileStatus(err), err)
 		return
@@ -65,14 +65,14 @@ func (a *api) files(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-// fileContent answers with the content of a run's file.
+// fileContent answers with the content of a file.
 func (a *api) fileContent(w http.ResponseWriter, r *http.Request) {
 	name, err := queryPath(r, "")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	f, err := a.runs.OpenFile(name)
+	f, err := a.srv.OpenFile(name)
 	if err != nil {
 		writeError(w, fileStatus(err), err)
 		return
@@ -86,9 +86,9 @@ func fileStatus(err error) int {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return http.StatusNotFound
-	case errors.Is(err, runs.ErrNotFile):
+	case errors.Is(err, server.ErrNotFile):
 		return http.StatusBadRequest
-	case errors.Is(err, runs.ErrNoFiles):
+	case errors.Is(err, server.ErrNoFiles):
 		return http.StatusConflict
 	}
 	return statusFor(err)

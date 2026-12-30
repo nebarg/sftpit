@@ -15,7 +15,7 @@ import (
 	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/control"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
@@ -25,12 +25,12 @@ var testUsers = []sshfront.User{{Name: "test", Password: "test", Home: "/"}}
 // whose fault refuses the test user's stats.
 var configured = map[string]config.Scenario{"own": {Description: "Stats fail.", Faults: []config.Fault{{Name: "Stats fail", Steps: []string{"stat"}, Do: "refuse", Error: "permission_denied", User: "test"}}}}
 
-// start starts runs with opts, whose scenarios are the built-in ones,
-// configured, and those saved in a new directory, and returns them with
-// their control API.
-func start(t *testing.T, opts runs.Options) (*runs.Manager, http.Handler) {
+// start starts a server with opts, whose scenarios are the built-in ones,
+// configured, and those saved in a new directory, and returns it with its
+// control API.
+func start(t *testing.T, opts server.Options) (*server.Server, http.Handler) {
 	t.Helper()
-	w, err := runs.NewWorkspace()
+	w, err := server.NewWorkspace()
 	if err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
@@ -43,18 +43,18 @@ func start(t *testing.T, opts runs.Options) (*runs.Manager, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts.Server = sshfront.Config{HostKeys: []ssh.Signer{hostKey}, Users: testUsers}
+	opts.SSH = sshfront.Config{HostKeys: []ssh.Signer{hostKey}, Users: testUsers}
 	opts.Limits = backend.Limits{MaxFileBytes: 1 << 20, MaxTotalBytes: 1 << 20, MaxFiles: 100, MaxOpenFiles: 10}
 	if opts.Scenarios, err = config.NewScenarios(t.TempDir(), configured, testUsers); err != nil {
 		t.Fatal(err)
 	}
 	opts.Logger = slog.New(slog.DiscardHandler)
-	m, err := runs.Start(w, opts)
+	srv, err := server.Start(w, opts)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	t.Cleanup(func() { m.Close() })
-	return m, control.Handler(m, control.Options{})
+	t.Cleanup(func() { srv.Close() })
+	return srv, control.Handler(srv, control.Options{})
 }
 
 const host = "127.0.0.1:8122"

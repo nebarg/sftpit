@@ -13,7 +13,8 @@ const (
 	maxActivityLines     = 5000
 )
 
-// Activity is what clients of the current run did, as lines.
+// Activity is what clients did since the server started or was last reset, as
+// lines.
 type Activity struct {
 	// Lines are the latest lines, oldest first.
 	Lines []activity.Line `json:"lines"`
@@ -22,13 +23,13 @@ type Activity struct {
 	// changes whenever they may have.
 	LastEvent uint64 `json:"last_event"`
 
-	// Partial is set once the run has more events than are kept, so the
+	// Partial is set once there are more events than are kept, so the
 	// earliest lines are gone and the first may lack its start.
 	Partial bool `json:"partial"`
 }
 
-// activity answers with the current run's activity: its latest lines, up
-// to limit, 500 by default.
+// activity answers with the server's activity: its latest lines, up to limit,
+// 500 by default.
 func (a *api) activity(w http.ResponseWriter, r *http.Request) {
 	limit := defaultActivityLines
 	if s := r.URL.Query().Get("limit"); s != "" {
@@ -39,8 +40,8 @@ func (a *api) activity(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	page := a.runs.Events().Events()
-	lines := activity.Lines(page.Events, a.runs.FaultNames())
+	page := a.srv.Events().Events()
+	lines := activity.Lines(page.Events, a.srv.FaultNames())
 	lines = lines[max(0, len(lines)-limit):]
 	writeJSON(w, http.StatusOK, Activity{Lines: lines, LastEvent: page.Last, Partial: page.First > 1})
 }

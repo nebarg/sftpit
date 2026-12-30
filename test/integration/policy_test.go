@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 // TestOpenSSHCannotChangeAReadOnlyPath makes /reference read-only and
@@ -26,7 +26,7 @@ func TestOpenSSHCannotChangeAReadOnlyPath(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(seed, "reference", "rates.csv"), rates)
 	var logs capturedLog
-	_, srv := startRuns(t, runs.Options{
+	srv := startSftpit(t, server.Options{
 		SeedDir: seed,
 		Policy:  config.Policy{ReadOnly: []config.ReadOnly{{PathPrefix: "/reference"}}},
 		Logger:  logs.logger(),

@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/nebarg/sftpit/internal/control"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 func TestTheDashboardIsServedUnderItsPolicy(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	for path, contentType := range map[string]string{
 		"/":           "text/html; charset=utf-8",
 		"/ui/app.js":  "text/javascript; charset=utf-8",
@@ -48,7 +48,7 @@ func TestTheDashboardIsServedUnderItsPolicy(t *testing.T) {
 // The policy refuses inline scripts, styles and handlers, so the page must
 // not need them.
 func TestTheDashboardPageNeedsNothingInline(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	page := body(t, get(t, api, "/", nil))
 	for _, inline := range []*regexp.Regexp{
 		regexp.MustCompile(`<script(?:\s[^>]*)?>\s*[^<\s]`),
@@ -65,7 +65,7 @@ func TestTheDashboardPageNeedsNothingInline(t *testing.T) {
 
 // Every file that the page and its modules load is embedded.
 func TestEveryFileTheDashboardLoadsIsServed(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	refs := regexp.MustCompile(`(?:src|href)="(/ui/[^"]+)"|from "\./([^"]+)"`)
 	queue := []string{"/"}
 	seen := map[string]bool{"/": true}
@@ -96,8 +96,8 @@ func TestEveryFileTheDashboardLoadsIsServed(t *testing.T) {
 }
 
 func TestServerReportsHowToConnect(t *testing.T) {
-	m, _ := start(t, runs.Options{})
-	server := control.Server{
+	srv, _ := start(t, server.Options{})
+	info := control.Server{
 		SFTPAddress:  "127.0.0.1:2122",
 		Profile:      "loopback",
 		ControlHosts: []string{},
@@ -107,7 +107,7 @@ func TestServerReportsHowToConnect(t *testing.T) {
 		ReadOnly:     []control.ReadOnly{{PathPrefix: "/reference"}},
 		Files:        "/tmp/w/files",
 	}
-	api := control.Handler(m, control.Options{Server: server})
+	api := control.Handler(srv, control.Options{Server: info})
 	code, body := call(t, api, "GET", "/api/server", "")
 	want := map[string]any{
 		"sftp_address":  "127.0.0.1:2122",

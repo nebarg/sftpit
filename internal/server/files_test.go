@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"crypto/sha256"
@@ -15,7 +15,7 @@ import (
 	"github.com/nebarg/sftpit/internal/testutil"
 )
 
-func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
+func TestFilesDescribesTheFilesAgainstTheSeed(t *testing.T) {
 	seed := t.TempDir()
 	if err := os.Mkdir(filepath.Join(seed, "incoming"), 0o700); err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m, addr := startManager(t, Options{SeedDir: seed})
+	srv, addr := startServer(t, Options{SeedDir: seed})
 	c, _ := dialSFTP(t, addr)
 	for name, content := range map[string]string{"/incoming/Orders.csv": "id,total\n", "/new.txt": "new", "/rewritten.txt": "same"} {
 		f, err := c.Create(name)
@@ -38,7 +38,7 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 		f.Close()
 	}
 
-	files, _, err := m.Files("/", false)
+	files, _, err := srv.Files("/", false)
 	if err != nil {
 		t.Fatalf("Files: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 		t.Errorf("seed = %v, want %v", got, want)
 	}
 
-	files, _, err = m.Files("/", true)
+	files, _, err = srv.Files("/", true)
 	if err != nil {
 		t.Fatalf("Files with hashes: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 		}
 	}
 
-	f, err := m.OpenFile("/incoming/Orders.csv")
+	f, err := srv.OpenFile("/incoming/Orders.csv")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -88,13 +88,13 @@ func TestFilesDescribeARunsFilesAgainstTheSeed(t *testing.T) {
 	if err != nil || string(b) != "id,total\n" {
 		t.Errorf("read %q, %v", b, err)
 	}
-	if _, err := m.OpenFile("/incoming"); !errors.Is(err, ErrNotFile) {
+	if _, err := srv.OpenFile("/incoming"); !errors.Is(err, ErrNotFile) {
 		t.Errorf("OpenFile of a directory = %v, want ErrNotFile", err)
 	}
-	if _, err := m.OpenFile("/missing"); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := srv.OpenFile("/missing"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("OpenFile of a missing file = %v, want fs.ErrNotExist", err)
 	}
-	if _, _, err := m.Files("/missing", false); !errors.Is(err, fs.ErrNotExist) {
+	if _, _, err := srv.Files("/missing", false); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Files of a missing path = %v, want fs.ErrNotExist", err)
 	}
 }
@@ -111,7 +111,7 @@ func TestFilesListTheSeedsFilesThatAreGone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m, addr := startManager(t, Options{SeedDir: seed})
+	srv, addr := startServer(t, Options{SeedDir: seed})
 	c, _ := dialSFTP(t, addr)
 	for _, name := range []string{"/in/a.csv", "/in-x/c.csv", "/out/d.csv"} {
 		if err := c.Remove(name); err != nil {
@@ -130,7 +130,7 @@ func TestFilesListTheSeedsFilesThatAreGone(t *testing.T) {
 		"/in":       {{"/in/a.csv", 8}},
 		"/in/b.csv": nil,
 	} {
-		_, deleted, err := m.Files(name, false)
+		_, deleted, err := srv.Files(name, false)
 		if err != nil {
 			t.Fatalf("Files %s: %v", name, err)
 		}
@@ -141,8 +141,8 @@ func TestFilesListTheSeedsFilesThatAreGone(t *testing.T) {
 }
 
 func TestFilesListNothingAsGoneWithoutASeed(t *testing.T) {
-	m := newManager(t, Options{})
-	if _, deleted, err := m.Files("/", false); err != nil || deleted != nil {
+	srv := newServer(t, Options{})
+	if _, deleted, err := srv.Files("/", false); err != nil || deleted != nil {
 		t.Errorf("Files = %v, %v; want no deleted files", deleted, err)
 	}
 }
@@ -155,7 +155,7 @@ func TestFilesListNothingAsGoneBeneathAFileThatReplacedADirectory(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(seed, "d", "x.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, addr := startManager(t, Options{SeedDir: seed})
+	srv, addr := startServer(t, Options{SeedDir: seed})
 	c, _ := dialSFTP(t, addr)
 	if err := c.Remove("/d/x.txt"); err != nil {
 		t.Fatal(err)
@@ -169,10 +169,10 @@ func TestFilesListNothingAsGoneBeneathAFileThatReplacedADirectory(t *testing.T) 
 	}
 	f.Close()
 
-	if _, deleted, err := m.Files("/d", false); err != nil || deleted != nil {
+	if _, deleted, err := srv.Files("/d", false); err != nil || deleted != nil {
 		t.Errorf("Files of the file /d: deleted %v, %v; want none", deleted, err)
 	}
-	if _, deleted, err := m.Files("/", false); err != nil || !slices.Equal(deleted, []DeletedFile{{"/d/x.txt", 1}}) {
+	if _, deleted, err := srv.Files("/", false); err != nil || !slices.Equal(deleted, []DeletedFile{{"/d/x.txt", 1}}) {
 		t.Errorf("Files of /: deleted %v, %v; want /d/x.txt", deleted, err)
 	}
 }
@@ -185,13 +185,13 @@ func TestFilesListAFileItCannotReadWithoutAHash(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m, addr := startManager(t, Options{SeedDir: seed})
+	srv, addr := startServer(t, Options{SeedDir: seed})
 	c, _ := dialSFTP(t, addr)
 	if err := c.Chmod("/locked.txt", 0); err != nil {
 		t.Fatal(err)
 	}
 
-	files, deleted, err := m.Files("/", true)
+	files, deleted, err := srv.Files("/", true)
 	if err != nil {
 		t.Fatalf("Files: %v", err)
 	}
@@ -213,17 +213,17 @@ func TestFilesListAFileItCannotReadWithoutAHash(t *testing.T) {
 }
 
 func TestFilesTakeANameBeneathAFileAsMissing(t *testing.T) {
-	m, addr := startManager(t, Options{})
+	srv, addr := startServer(t, Options{})
 	c, _ := dialSFTP(t, addr)
 	f, err := c.Create("/file.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	if _, _, err := m.Files("/file.txt/sub", false); !errors.Is(err, fs.ErrNotExist) {
+	if _, _, err := srv.Files("/file.txt/sub", false); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Files beneath a file = %v, want an error wrapping fs.ErrNotExist", err)
 	}
-	if _, err := m.OpenFile("/file.txt/sub"); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := srv.OpenFile("/file.txt/sub"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("OpenFile beneath a file = %v, want an error wrapping fs.ErrNotExist", err)
 	}
 }
@@ -237,14 +237,14 @@ func TestFilesDoNotListAsGoneWhatAnUnreadableDirectoryHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "a", "x.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, addr := startManager(t, Options{SeedDir: seed})
+	srv, addr := startServer(t, Options{SeedDir: seed})
 	c, _ := dialSFTP(t, addr)
 	if err := c.Chmod("/a", 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(m.files, "a"), 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(srv.files, "a"), 0o700) })
 
-	files, deleted, err := m.Files("/", false)
+	files, deleted, err := srv.Files("/", false)
 	if err != nil {
 		t.Fatalf("Files: %v", err)
 	}

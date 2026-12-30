@@ -103,7 +103,7 @@ type Config struct {
 	// serves temporary files.
 	FilesDir string
 
-	// Limits bound each run's files and the handles open on them.
+	// Limits bound the files and the handles open on them.
 	Limits backend.Limits
 
 	// Users are the configured users, with their passwords resolved and
@@ -114,8 +114,8 @@ type Config struct {
 	// because no users were configured.
 	DefaultCredentials bool
 
-	// Folders are the folders every run starts with besides the users'
-	// homes.
+	// Folders are the folders to make at startup and at every reset, besides
+	// the users' homes.
 	Folders []Folder
 
 	// Owners are the owners of what each user creates, by name, while the
@@ -123,7 +123,7 @@ type Config struct {
 	// given in the atmoz/sftp form.
 	Owners map[string]backend.Owner
 
-	// Policy is what clients may do, whatever faults a run injects.
+	// Policy is what clients may do, whatever faults are injected.
 	Policy Policy
 
 	// Scenarios are the scenarios that can be turned on: the built-in
@@ -142,12 +142,12 @@ type Config struct {
 	Warnings []string
 }
 
-// Folder is a folder that every run starts with.
+// Folder is a folder made at startup and at every reset.
 type Folder struct {
 	// Path is the folder's absolute SFTP path.
 	Path string
 
-	// Owner, if not nil, is given the folder when a run makes it.
+	// Owner, if not nil, is given the folder when it is made.
 	Owner *backend.Owner
 }
 
@@ -226,8 +226,8 @@ type Options struct {
 	MountedHomeDir string
 
 	// MountTable lists the mounts, in the format of /proc/self/mountinfo.
-	// When one is in MountedHomeDir, other than login keys, every run
-	// serves MountedHomeDir itself. "" lists none.
+	// When one is in MountedHomeDir, other than login keys, sftpit serves
+	// MountedHomeDir itself. "" lists none.
 	MountTable string
 
 	// UID is the user ID sftpit runs as. Only as root, 0, can it give what

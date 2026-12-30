@@ -23,7 +23,7 @@ import (
 	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/control"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/upstream"
 )
@@ -211,7 +211,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		if errors.Is(err, backend.ErrUnsupportedFile) || errors.Is(err, backend.ErrLimit) ||
-			errors.Is(err, runs.ErrSeedOverlapsWorkspace) {
+			errors.Is(err, server.ErrSeedOverlapsWorkspace) {
 			return exitUsage
 		}
 		return exitFailure
@@ -243,7 +243,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 		}
 	}()
 
-	workspace, err := runs.NewWorkspace()
+	workspace, err := server.NewWorkspace()
 	if err != nil {
 		return err
 	}
@@ -252,7 +252,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	if err != nil {
 		return err
 	}
-	var passThrough *runs.Upstream
+	var passThrough *server.Upstream
 	var upstreamKey ssh.PublicKey
 	if cfg.Upstream != nil {
 		up, err := connectUpstream(ctx, cfg.Upstream, cfg.LegacyAlgorithms, hostKeys)
@@ -263,10 +263,10 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 			}
 			return err
 		}
-		passThrough, upstreamKey = &runs.Upstream{Address: cfg.Upstream.Address, Open: up.Open}, up.HostKey()
+		passThrough, upstreamKey = &server.Upstream{Address: cfg.Upstream.Address, Open: up.Open}, up.HostKey()
 	}
-	manager, err := runs.Start(workspace, runs.Options{
-		Server:     sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, LegacyAlgorithms: cfg.LegacyAlgorithms, Logger: logger},
+	srv, err := server.Start(workspace, server.Options{
+		SSH:        sshfront.Config{HostKeys: hostKeys, Users: cfg.Users, LegacyAlgorithms: cfg.LegacyAlgorithms, Logger: logger},
 		SeedDir:    cfg.SeedDir,
 		FilesDir:   cfg.FilesDir,
 		Folders:    cfg.Folders,
@@ -282,14 +282,13 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, manager.Close()) }()
+	defer func() { err = errors.Join(err, srv.Close()) }()
 
-	srv := manager.Server()
 	sftp := &announcedListener{Listener: sftpLn, taken: make(chan struct{})}
 	sftpServed := make(chan error, 1)
-	go func() { sftpServed <- srv.Serve(sftp) }()
+	go func() { sftpServed <- srv.SSH().Serve(sftp) }()
 	api := &http.Server{
-		Handler:           control.Handler(manager, control.Options{Hosts: cfg.ControlHosts, Server: serverInfo(cfg, sftpLn.Addr().String(), manager.FilesDir(), upstreamKey, hostKeys)}),
+		Handler:           control.Handler(srv, control.Options{Hosts: cfg.ControlHosts, Server: serverInfo(cfg, sftpLn.Addr().String(), srv.FilesDir(), upstreamKey, hostKeys)}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
@@ -298,14 +297,14 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 	serving = true
 
 	// Announcing only once Serve has the listener means a client that then
-	// connects is served, or refused if the run starts with an outage.
+	// connects is served, or refused if the server starts with an outage.
 	<-sftp.taken
 	if readyPath != "" {
-		ready := newReadyFile(sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), upstreamAddress(cfg), hostKeys)
+		ready := newReadyFile(sftpLn.Addr().String(), httpLn.Addr().String(), srv.FilesDir(), upstreamAddress(cfg), hostKeys)
 		err = writeReadyFile(readyPath, ready)
 	}
 	if err == nil {
-		printBanner(stdout, sftpLn.Addr().String(), httpLn.Addr().String(), manager.FilesDir(), upstreamKey, hostKeys, hostKeyDir, cfg)
+		printBanner(stdout, sftpLn.Addr().String(), httpLn.Addr().String(), srv.FilesDir(), upstreamKey, hostKeys, hostKeyDir, cfg)
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(stdout, "Stopping.")
@@ -321,7 +320,7 @@ func runServer(ctx context.Context, cfg *config.Config, readyPath string, logLev
 			}
 		}
 	}
-	err = errors.Join(err, stopAPI(api, apiStopTimeout, logger), srv.Close())
+	err = errors.Join(err, stopAPI(api, apiStopTimeout, logger), srv.SSH().Close())
 	// Once closed, each server returns that it was closed; any other error
 	// is one it failed with.
 	if sftpServed != nil {
@@ -370,7 +369,7 @@ func upstreamAddress(cfg *config.Config) string {
 // from, "" for the workspace's own. Keys found in the mounted directory are
 // served as they are, and only those; otherwise they are loaded from the
 // configured directory or the workspace, and created there if missing.
-func openHostKeys(cfg *config.Config, workspace *runs.Workspace) ([]ssh.Signer, string, error) {
+func openHostKeys(cfg *config.Config, workspace *server.Workspace) ([]ssh.Signer, string, error) {
 	if cfg.MountedHostKeyDir != "" {
 		keys, err := sshfront.LoadHostKeys(cfg.MountedHostKeyDir, cfg.LegacyAlgorithms)
 		if err != nil || len(keys) > 0 {
@@ -401,7 +400,7 @@ func stopAPI(api *http.Server, timeout time.Duration, logger *slog.Logger) error
 
 // announcedListener closes taken once Serve has taken it: at its first
 // Accept, once the server tracks it, so that an outage closes it, or when
-// the server closes it, as it does at once if the run starts with an outage.
+// the server closes it, as it does at once if it starts with an outage.
 type announcedListener struct {
 	net.Listener
 	once  sync.Once

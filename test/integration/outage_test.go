@@ -85,11 +85,11 @@ type sftpResult struct {
 
 // awaitOutage waits for srv to go down, and returns when it will be up
 // again.
-func awaitOutage(t *testing.T, srv *server) time.Time {
+func awaitOutage(t *testing.T, srv *testServer) time.Time {
 	t.Helper()
 	deadline := time.Now().Add(clientTimeout)
 	for {
-		if until, down := srv.runs.Server().Outage(); down {
+		if until, down := srv.sftpit.SSH().Outage(); down {
 			return until
 		}
 		if time.Now().After(deadline) {
@@ -101,11 +101,11 @@ func awaitOutage(t *testing.T, srv *server) time.Time {
 
 // awaitListening waits for srv's outage to end and for it to accept
 // connections again.
-func awaitListening(t *testing.T, srv *server) {
+func awaitListening(t *testing.T, srv *testServer) {
 	t.Helper()
 	deadline := time.Now().Add(clientTimeout)
 	for {
-		if _, down := srv.runs.Server().Outage(); !down {
+		if _, down := srv.sftpit.SSH().Outage(); !down {
 			conn, err := net.Dial("tcp", srv.addr)
 			if err == nil {
 				conn.Close()

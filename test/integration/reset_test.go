@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
-// TestOpenSSHAcrossAReset resets the run while OpenSSH uploads through slow
-// writes. The reset closes OpenSSH's connection, nothing changes the
-// upload's file once the reset has returned, and the next connection finds
-// only the seed's files.
+// TestOpenSSHAcrossAReset resets the server while OpenSSH uploads
+// through slow writes. The reset closes OpenSSH's connection, nothing changes
+// the upload's file once the reset has returned, and the next connection
+// finds only the seed's files.
 func TestOpenSSHAcrossAReset(t *testing.T) {
 	t.Parallel()
 	sftpPath := openSSHOrSkip(t)
@@ -22,8 +22,8 @@ func TestOpenSSHAcrossAReset(t *testing.T) {
 	// Kept files let the test see the upload stop at the reset.
 	files := t.TempDir()
 	writeFile(t, filepath.Join(files, "orders.csv"), []byte("id,total\n"))
-	m, srv := startRuns(t, runs.Options{FilesDir: files})
-	if _, err := m.AddFault(config.Fault{Steps: []string{"write"}, Do: "wait", Seconds: new(0.01)}); err != nil {
+	srv := startSftpit(t, server.Options{FilesDir: files})
+	if _, err := srv.sftpit.AddFault(config.Fault{Steps: []string{"write"}, Do: "wait", Seconds: new(0.01)}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
 	work := t.TempDir()
@@ -48,7 +48,7 @@ func TestOpenSSHAcrossAReset(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.sftpit.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	before, err := os.Stat(upload)

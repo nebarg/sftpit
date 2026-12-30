@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"context"
@@ -12,12 +12,12 @@ import (
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
-// ErrNoFiles reports that the runs pass sessions through to another server,
-// so they have no files of their own to describe or open.
-var ErrNoFiles = errors.New("runs: sessions pass through to another server, so there are no files of sftpit's own")
+// ErrNoFiles reports that sessions pass through to another server, so there
+// are no files of sftpit's own to describe or open.
+var ErrNoFiles = errors.New("server: sessions pass through to another server, so there are no files of sftpit's own")
 
 // Upstream is a server that every session passes through to, in place of
-// files of the runs' own.
+// files of sftpit's own.
 type Upstream struct {
 	// Address names the server in events.
 	Address string

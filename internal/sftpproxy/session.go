@@ -789,7 +789,7 @@ func (s *session) writeReplies() error {
 				return s.drop(out.drop)
 			}
 			// Recording first means that a client never has a reply whose
-			// event the run's activity does not show yet.
+			// event the activity does not show yet.
 			if out.req != nil {
 				s.recordOperation(out.req, out.reply)
 			}
