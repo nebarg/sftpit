@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/nebarg/sftpit/internal/sftpproxy"
 	"github.com/nebarg/sftpit/internal/sftpwire"
@@ -138,26 +137,11 @@ func TestPartialUploadIsReservedWhereItFirstCuts(t *testing.T) {
 func TestPartialUploadDropsAtTheCutoff(t *testing.T) {
 	results := []struct {
 		name   string
-		result func(release <-chan struct{}) sftpproxy.Action
+		result sftpproxy.Drop
 		events []string
 	}{
-		{
-			name:   "FIN",
-			result: func(<-chan struct{}) sftpproxy.Action { return sftpproxy.Drop{} },
-			events: []string{"close"},
-		},
-		{
-			name:   "RST",
-			result: func(<-chan struct{}) sftpproxy.Action { return sftpproxy.Drop{Reset: true} },
-			events: []string{"reset"},
-		},
-		{
-			name: "freeze",
-			result: func(release <-chan struct{}) sftpproxy.Action {
-				return sftpproxy.Freeze{Release: release, Limit: time.Hour}
-			},
-			events: []string{"freeze", "close"},
-		},
+		{name: "FIN", events: []string{"close"}},
+		{name: "RST", result: sftpproxy.Drop{Reset: true}, events: []string{"reset"}},
 	}
 	reaches := []struct {
 		name   string
@@ -183,9 +167,8 @@ func TestPartialUploadDropsAtTheCutoff(t *testing.T) {
 			for _, reach := range reaches {
 				t.Run(order.String()+"/"+r.name+"/"+reach.name, func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
-						release := make(chan struct{})
 						p, fb := startProxyOnFake(t, sftpproxy.Options{
-							Faults:     inSequence(sftpproxy.PartialUpload{Cutoff: cutoff, Result: r.result(release)}),
+							Faults:     inSequence(sftpproxy.PartialUpload{Cutoff: cutoff, Result: r.result}),
 							ReplyOrder: order,
 						})
 						openForUpload(t, p, fb, "h")
@@ -211,7 +194,6 @@ func TestPartialUploadDropsAtTheCutoff(t *testing.T) {
 						fb.reply(t, first.id, status(sftpwire.StatusOK))
 						fb.reply(t, second.id, status(sftpwire.StatusOK))
 						p.client.assertReplies(t, reach.replies...)
-						close(release)
 						p.client.assertClosed(t)
 						if err := p.result.wait(t); err != nil {
 							t.Errorf("Serve after a drop = %v, want nil", err)

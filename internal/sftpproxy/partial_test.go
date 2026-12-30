@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/nebarg/sftpit/internal/sftpproxy"
 	"github.com/nebarg/sftpit/internal/sftpwire"
@@ -69,7 +68,6 @@ func TestPartialDownloadDropsAfterTheReadsBelowItsCutoff(t *testing.T) {
 	}{
 		{sftpproxy.Drop{}, []string{"close"}},
 		{sftpproxy.Drop{Reset: true}, []string{"reset"}},
-		{sftpproxy.Freeze{Limit: time.Minute}, []string{"freeze", "close"}},
 	}
 	for _, order := range replyOrders {
 		for _, tt := range results {
@@ -103,9 +101,6 @@ func TestPartialDownloadDropsAfterTheReadsBelowItsCutoff(t *testing.T) {
 					}
 					if !bytes.Equal(got, data[:100]) {
 						t.Errorf("client got %d bytes, want the 100 below the cutoff", len(got))
-					}
-					if _, ok := tt.result.(sftpproxy.Freeze); ok {
-						time.Sleep(time.Minute)
 					}
 					p.client.assertClosed(t)
 					fb.assertNoRequest(t)

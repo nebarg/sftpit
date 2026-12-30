@@ -383,7 +383,6 @@ func TestFaultsSeeResolvedPaths(t *testing.T) {
 		want := sftpproxy.Request{
 			Packet: &sftpwire.Rename{OldPath: "/home/p/a.part", NewPath: "/home/q/a"},
 			Path:   "/home/p/a.part",
-			Target: "/home/q/a",
 		}
 		if !reflect.DeepEqual(seen, want) {
 			t.Errorf("Faults saw %#v, want %#v", seen, want)
@@ -415,15 +414,11 @@ func TestSessionEndingFaultsComeAfterEarlierRepliesAndBeforeLaterRequests(t *tes
 			events: []string{"reset"},
 		},
 		{
-			name:   "end session",
-			action: func(w sftpproxy.When) sftpproxy.Action { return sftpproxy.EndSession{When: w} },
-		},
-		{
-			name: "listener down closing every connection",
+			name: "listener down",
 			action: func(w sftpproxy.When) sftpproxy.Action {
-				return sftpproxy.ListenerDown{When: w, Duration: 5 * time.Second, CloseExisting: true}
+				return sftpproxy.ListenerDown{When: w, Duration: 5 * time.Second}
 			},
-			events: []string{"down 5s, closing every connection"},
+			events: []string{"down 5s"},
 			log:    `msg="injected fault" request=SSH_FXP_RENAME path=/a target=/b fault=listener_down when=%v duration=5s close_existing=true`,
 		},
 	}
@@ -621,13 +616,13 @@ func TestUnusableFaultsEndTheSession(t *testing.T) {
 			name:    "partial upload without a result",
 			request: open,
 			action:  sftpproxy.PartialUpload{Cutoff: 100},
-			err:     "a PartialUpload result must be a Fail, Drop or Freeze, not <nil>",
+			err:     "a PartialUpload result must be a Fail or Drop, not <nil>",
 		},
 		{
 			name:    "partial upload ending in a delay",
 			request: open,
 			action:  sftpproxy.PartialUpload{Cutoff: 100, Result: sftpproxy.Delay{Duration: time.Second}},
-			err:     "a PartialUpload result must be a Fail, Drop or Freeze, not sftpproxy.Delay",
+			err:     "a PartialUpload result must be a Fail or Drop, not sftpproxy.Delay",
 		},
 		{
 			name:    "partial upload ending in a drop without the connection",
@@ -636,16 +631,22 @@ func TestUnusableFaultsEndTheSession(t *testing.T) {
 			err:     "a sftpproxy.Drop fault needs Options.Conn",
 		},
 		{
+			name:    "partial download ending in a freeze",
+			request: open,
+			action:  sftpproxy.PartialDownload{Cutoff: 100, Result: sftpproxy.Freeze{Limit: time.Second}},
+			err:     "a PartialDownload result must be a Fail or Drop, not sftpproxy.Freeze",
+		},
+		{
 			name:    "corrupt download on a request other than OPEN",
 			request: &sftpwire.Stat{Path: "/a"},
 			action:  sftpproxy.CorruptDownload{Corruption: sftpproxy.Truncate},
 			err:     "a CorruptDownload fault is for OPEN, not SSH_FXP_STAT",
 		},
 		{
-			name:    "omitting nothing",
+			name:    "flipping nothing",
 			request: open,
-			action:  sftpproxy.CorruptDownload{Corruption: sftpproxy.OmitRange, Offset: 100},
-			err:     "a CorruptDownload omit_range of 0 bytes at 100 does not fit a file",
+			action:  sftpproxy.CorruptDownload{Corruption: sftpproxy.FlipBytes, Offset: 100},
+			err:     "a CorruptDownload flip_bytes of 0 bytes at 100 does not fit a file",
 		},
 		{
 			name:    "flipping bytes beyond any file",
@@ -660,27 +661,9 @@ func TestUnusableFaultsEndTheSession(t *testing.T) {
 			err:     "unknown CorruptDownload corruption Corruption(7)",
 		},
 		{
-			name:    "timed fault on a request other than OPEN",
-			request: &sftpwire.Stat{Path: "/a"},
-			action:  sftpproxy.Timed{After: time.Second, Action: sftpproxy.EndSession{}},
-			err:     "a Timed fault is for OPEN, not SSH_FXP_STAT",
-		},
-		{
-			name:    "timed failure",
-			request: open,
-			action:  sftpproxy.Timed{After: time.Second, Action: fail},
-			err:     "a fault at a moment must be a Drop, Freeze, EndSession or ListenerDown, not sftpproxy.Fail",
-		},
-		{
-			name:    "timed drop without the connection",
-			request: open,
-			action:  sftpproxy.Timed{After: time.Second, Action: sftpproxy.Drop{}},
-			err:     "a sftpproxy.Drop fault needs Options.Conn",
-		},
-		{
 			name:    "wrong size on a request other than a stat",
 			request: open,
-			action:  sftpproxy.WrongSize{Size: 1},
+			action:  sftpproxy.WrongSize{Delta: 1},
 			err:     "a WrongSize fault is for STAT, LSTAT, FSTAT or a READDIR entry, not SSH_FXP_OPEN",
 		},
 	}
@@ -736,16 +719,10 @@ func TestDescribeGivesTheSameFaultToLogsAndEvents(t *testing.T) {
 			fault:  events.Fault{Type: events.CloseConnectionFault, Settings: map[string]any{"mode": "rst"}},
 		},
 		{
-			action: sftpproxy.ListenerDown{Duration: 5 * time.Second, CloseExisting: true},
+			action: sftpproxy.ListenerDown{Duration: 5 * time.Second},
 			when:   "timer",
 			attrs:  []any{"fault", events.ListenerDownFault, "when", "timer", "duration", 5 * time.Second, "close_existing", true},
 			fault:  events.Fault{Type: events.ListenerDownFault, When: "timer", Settings: map[string]any{"duration": "5s", "close_existing": true}},
-		},
-		{
-			action: sftpproxy.EndSession{},
-			when:   "timer",
-			attrs:  []any{"fault", events.CloseSubsystemFault, "when", "timer"},
-			fault:  events.Fault{Type: events.CloseSubsystemFault, When: "timer"},
 		},
 		{
 			action: sftpproxy.Hide{},
@@ -779,7 +756,6 @@ func TestFaultTypeNamesTheFaultsOfTransfersAndSizes(t *testing.T) {
 		{sftpproxy.CorruptDownload{}, events.CorruptDownloadFault},
 		{sftpproxy.CorruptUpload{}, events.CorruptUploadFault},
 		{sftpproxy.PartialUpload{Result: sftpproxy.Fail{}}, ""},
-		{sftpproxy.Timed{Action: sftpproxy.Drop{}}, ""},
 	}
 	for _, tt := range tests {
 		if got := sftpproxy.FaultType(tt.action); got != tt.want {

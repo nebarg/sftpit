@@ -31,13 +31,11 @@ type Opener func(ctx context.Context, conn *sshfront.Conn) (io.ReadWriteCloser, 
 
 // Handler returns an sshfront.Handler that relays each SFTP session
 // through sftpproxy to a backend session that open opens for it, failing
-// the session if open fails. Each session runs with opts,
-// its own connection as opts.Conn, so a Drop or Freeze acts on the client
-// that caused it, and the server that accepted the connection as
-// opts.Listener. Its faults and timers come from rules, for the user and key
-// it logged in with and the time it did, including the timers of rules that
-// a change applies during the session, and its stalls and freezes end when
-// rules releases them; or they come from opts if rules is nil. The paths
+// the session if open fails. Each session runs with opts, its own connection
+// as opts.Conn, so a Drop or Freeze acts on the client that caused it, and
+// the server that accepted the connection as opts.Listener. Its faults come
+// from rules, for the user it logged in as, and its stalls and freezes end
+// when rules releases them; or they come from opts if rules is nil. The paths
 // that policy makes read-only for the user are its opts.ReadOnly. Each
 // session logs with the connection's ID and user, as the SSH server does,
 // and records its events, if opts.Record is set, with the connection's ID,
@@ -61,9 +59,8 @@ func Handler(open Opener, rules *faults.Engine, policy config.Policy, opts sftpp
 			}
 		}
 		if rules != nil {
-			s := rules.Session(faults.Client{User: conn.User(), KeyFingerprint: conn.KeyFingerprint(), Connection: conn.ID(), Authenticated: conn.Authenticated()})
-			defer s.End()
-			opts.Faults, opts.Timers, opts.MoreTimers, opts.Released = s.Decide, s.Timers(), s.MoreTimers(), rules.Released
+			opts.Faults = func(r sftpproxy.Request) sftpproxy.Fault { return rules.Decide(conn.User(), r) }
+			opts.Released = rules.Released
 		}
 		backend, err := open(ctx, conn)
 		if err != nil {

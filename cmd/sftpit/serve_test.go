@@ -706,7 +706,7 @@ scenarios:
 	}
 }
 
-func TestServeTakesTheListenerDownAtAMomentOfTheRun(t *testing.T) {
+func TestServeTakesTheListenerDownAsTheRunStarts(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "sftpit.yaml")
 	testutil.WriteFile(t, config, `schema_version: 1
 scenarios:

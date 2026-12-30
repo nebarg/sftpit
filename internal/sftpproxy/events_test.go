@@ -295,24 +295,19 @@ func TestEventsRecordTransferFaultsAndTheirEffects(t *testing.T) {
 	})
 }
 
-func TestEventsRecordPolicyRefusalsAndTimers(t *testing.T) {
+func TestEventsRecordPolicyRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var rec recording
-		start := time.Now()
 		p, fb := startProxyOnFake(t, sftpproxy.Options{
 			ReadOnly: []string{"/reference"},
-			Timers:   []sftpproxy.Timer{{At: start.Add(time.Minute), Action: sftpproxy.Drop{}, Rule: "hang-up"}},
 			Record:   rec.record,
 		})
 		p.client.send(t, 2, &sftpwire.Remove{Path: "/reference/rates.csv"})
 		p.client.assertStatus(t, 2, sftpwire.StatusPermissionDenied, "Permission denied")
 		fb.assertNoRequest(t)
-		time.Sleep(time.Minute)
-		p.client.assertClosed(t)
 
 		assertSummaries(t, rec.summaries(),
 			"operation request=SSH_FXP_REMOVE id=2 path=/reference/rates.csv reply=SSH_FX_PERMISSION_DENIED read_only=/reference",
-			"fault rule=hang-up fault=close_connection when=timer mode=fin",
 		)
 	})
 }

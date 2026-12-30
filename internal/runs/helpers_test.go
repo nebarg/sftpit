@@ -17,10 +17,8 @@ import (
 
 	"github.com/nebarg/sftpit/internal/backend"
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/faults"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
-	"github.com/nebarg/sftpit/internal/sftpwire"
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/testutil"
 )
@@ -32,8 +30,8 @@ const (
 )
 
 // newManager starts runs in a new workspace with opts, for testUser, and
-// closes them when the test ends. Nothing serves them, so a test of their
-// timers alone can run in a synctest bubble.
+// closes them when the test ends. Nothing serves them, so a test that dials
+// no connection can run in a synctest bubble.
 func newManager(t *testing.T, opts Options) *Manager {
 	t.Helper()
 	w := tempWorkspace(t)
@@ -70,22 +68,19 @@ func testScenarios(t *testing.T) *config.Scenarios {
 	return s
 }
 
-// withRules replaces the current run's rules with rules.
+// withRules replaces the current run's faults with ones that have rules,
+// which need not be rules that a config.Fault compiles to.
 func withRules(t *testing.T, m *Manager, rules ...faults.Rule) {
 	t.Helper()
-	if _, err := changeRules(m, m.Status().Revision, rules); err != nil {
-		t.Fatalf("changeRules: %v", err)
+	next := make([]plainFault, len(rules))
+	for i, r := range rules {
+		next[i] = plainFault{id: r.ID, rule: r, on: true}
 	}
-}
-
-// changeRules replaces the current run's rules with rules, as
-// faults.Engine.Replace does if revision is still the current revision, and
-// returns the new rules.
-func changeRules(m *Manager, revision uint64, rules []faults.Rule) (faults.RuleSet, error) {
 	m.resetting.Lock()
 	defer m.resetting.Unlock()
-	current := m.active()
-	return m.replaceRules(current, revision, rules, current.faults)
+	if err := m.replaceFaults(m.active(), next); err != nil {
+		t.Fatalf("replaceFaults: %v", err)
+	}
 }
 
 // startManager starts runs as newManager does, and serves them on a
@@ -222,18 +217,6 @@ func connectRule(action sftpproxy.Action) faults.Rule {
 	return faults.Rule{ID: "held", Match: faults.Match{Operations: []faults.Operation{faults.Connect}}, Action: action}
 }
 
-// outageAt is a rule that takes the server down for a minute, at moment
-// into the run.
-func outageAt(moment time.Duration) faults.Rule {
-	return faults.Rule{
-		ID:      "outage",
-		Trigger: &faults.Trigger{Anchor: faults.Run, At: &faults.Range[time.Duration]{Min: moment, Max: moment}},
-		Action:  sftpproxy.ListenerDown{Duration: time.Minute},
-	}
-}
-
-var denyStats = faults.Rule{ID: "deny-stats", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Fail{Status: sftpwire.StatusPermissionDenied}}
-
 // awaitRefused waits until nothing listens at addr.
 func awaitRefused(t *testing.T, addr string) {
 	t.Helper()
@@ -249,15 +232,4 @@ func awaitRefused(t *testing.T, addr string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// startSeed returns the seed of the current run's random decisions, as its
-// first event records it.
-func startSeed(t *testing.T, m *Manager) string {
-	t.Helper()
-	first := m.Events().Events().Events[0]
-	if first.Kind != events.RunStarted || first.Run == nil {
-		t.Fatalf("the first event is %+v, want the run's start", first)
-	}
-	return first.Run.Seed
 }

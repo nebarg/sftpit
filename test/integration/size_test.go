@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -33,7 +34,7 @@ func TestOpenSSHSeesTheWrongSize(t *testing.T) {
 	}{
 		{name: "smaller", wrongSize: sftpproxy.WrongSize{Delta: -1024}, reported: len(data) - 1024},
 		{name: "larger", wrongSize: sftpproxy.WrongSize{Delta: 1024}, reported: len(data) + 1024},
-		{name: "zero", wrongSize: sftpproxy.WrongSize{}, reported: 0},
+		{name: "zero", wrongSize: sftpproxy.WrongSize{Delta: math.MinInt64}, reported: 0},
 	}
 
 	for _, tt := range sizes {

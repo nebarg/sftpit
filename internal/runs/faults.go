@@ -11,7 +11,9 @@ import (
 	"strings"
 
 	"github.com/nebarg/sftpit/internal/config"
+	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/faults"
+	"github.com/nebarg/sftpit/internal/sftpproxy"
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
@@ -41,7 +43,7 @@ type plainFault struct {
 }
 
 // Faults returns the faults added to the current run, in the order they
-// were added. It does not wait for a reset or a change of the run's rules.
+// were added. It does not wait for a reset or a change of them.
 func (m *Manager) Faults() []Fault {
 	m.mu.Lock()
 	list, counts := m.current.faults, m.current.rules.Rules().Counts
@@ -72,9 +74,9 @@ func (m *Manager) Fault(id string) (Fault, error) {
 }
 
 // AddFault adds spec to the current run, switched on, as a rule tried after
-// the run's own rules, and returns it. Its ID comes from its name. It fails
-// with spec's error, which is config.ErrInvalidFault, if spec is not a
-// fault the run can inject, and once Close has returned.
+// those of the faults already there, and returns it. Its ID comes from its
+// name. It fails with spec's error, which is config.ErrInvalidFault, if spec
+// is not a fault the run can inject, and once Close has returned.
 func (m *Manager) AddFault(spec config.Fault) (Fault, error) {
 	// A fault that can never work is the caller's mistake, whatever the
 	// run is doing.
@@ -88,12 +90,11 @@ func (m *Manager) AddFault(spec config.Fault) (Fault, error) {
 		return Fault{}, fmt.Errorf("runs: add a fault: %w", sshfront.ErrServerClosed)
 	}
 	current := m.active()
-	f := newPlainFault(m.faultID(current, current.faults, resolved.Name), resolved, rule, "")
-	set, err := m.replaceFaults(current, append(slices.Clone(current.faults), f))
-	if err != nil {
+	f := newPlainFault(current.newFaultID(resolved.Name), resolved, rule, "")
+	if err := m.replaceFaults(current, append(slices.Clone(current.faults), f)); err != nil {
 		return Fault{}, err
 	}
-	return describeFault(f, set.Counts), nil
+	return m.Fault(f.id)
 }
 
 // SwitchFault switches the current run's fault id on or off, and returns
@@ -112,11 +113,10 @@ func (m *Manager) SwitchFault(id string, on bool) (Fault, error) {
 	}
 	next := slices.Clone(current.faults)
 	next[i].on = on
-	set, err := m.replaceFaults(current, next)
-	if err != nil {
+	if err := m.replaceFaults(current, next); err != nil {
 		return Fault{}, err
 	}
-	return describeFault(next[i], set.Counts), nil
+	return m.Fault(id)
 }
 
 // RemoveFault removes the current run's fault id. It fails once Close has
@@ -132,8 +132,7 @@ func (m *Manager) RemoveFault(id string) error {
 	if i < 0 {
 		return fmt.Errorf("runs: fault %q: %w", id, ErrUnknownFault)
 	}
-	_, err := m.replaceFaults(current, slices.Delete(slices.Clone(current.faults), i, i+1))
-	return err
+	return m.replaceFaults(current, slices.Delete(slices.Clone(current.faults), i, i+1))
 }
 
 // RemoveFaults removes every fault added to the current run. It fails once
@@ -144,25 +143,40 @@ func (m *Manager) RemoveFaults() error {
 	if m.closed {
 		return fmt.Errorf("runs: remove the faults: %w", sshfront.ErrServerClosed)
 	}
-	_, err := m.replaceFaults(m.active(), nil)
-	return err
+	return m.replaceFaults(m.active(), nil)
 }
 
-// replaceFaults replaces current's faults with next, and their rules with
-// those of next, after the run's other rules, and returns the new rules. If
-// that fails, current keeps its faults. next must not be changed once
-// passed, since readers may hold it. The caller holds resetting.
-func (m *Manager) replaceFaults(current *activeRun, next []plainFault) (faults.RuleSet, error) {
-	set := current.rules.Rules()
-	rules := slices.DeleteFunc(slices.Clone(set.Rules), func(r faults.Rule) bool {
-		return slices.ContainsFunc(current.faults, func(f plainFault) bool { return f.id == r.ID })
-	})
+// replaceFaults replaces the faults of current, the current run, with next,
+// and its rules with those of the ones that are on, and takes the server down
+// for those that start by doing so. If that fails, current keeps its faults
+// and rules. next must not be changed once passed, since readers may hold it.
+// The caller holds resetting.
+func (m *Manager) replaceFaults(current *activeRun, next []plainFault) error {
+	var rules []faults.Rule
 	for _, f := range next {
 		if f.on {
 			rules = append(rules, f.rule)
 		}
 	}
-	return m.replaceRules(current, set.Revision, rules, next)
+	m.mu.Lock()
+	outages, err := current.rules.Replace(rules)
+	if err == nil {
+		current.faults = next
+		for _, f := range next {
+			current.faultNames[f.id] = f.spec.Name
+		}
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, o := range outages {
+		described := sftpproxy.Describe(o.Down, "timer")
+		m.logger.Info("injected fault", described.Attrs()...)
+		current.events.Record(events.Event{Kind: events.FaultInjected, Rule: o.Rule, Fault: described.Fault()})
+		m.srv.Down(o.Down.Duration)
+	}
+	return nil
 }
 
 // newPlainFault returns spec, resolved and compiled to rule, as the fault
@@ -174,21 +188,13 @@ func newPlainFault(id string, spec config.Fault, rule faults.Rule, scenario stri
 
 var notID = regexp.MustCompile(`[^a-z0-9]+`)
 
-// faultID returns an ID for a new fault of current named name, to join
-// list: its name in lowercase letters, digits and -, numbered so that no
-// rule of the run, and no fault of list, has it. The caller holds
-// resetting.
-func (m *Manager) faultID(current *activeRun, list []plainFault, name string) string {
+// newFaultID returns an ID for a new fault named name: its name in lowercase
+// letters, digits and -, and a number no other fault of the run has had. The
+// caller holds resetting.
+func (a *activeRun) newFaultID(name string) string {
+	a.lastFault++
 	base := cmp.Or(strings.Trim(notID.ReplaceAllString(strings.ToLower(name), "-"), "-"), "fault")
-	taken := current.rules.Rules().Counts
-	for {
-		current.lastFault++
-		id := base + "-" + strconv.Itoa(current.lastFault)
-		_, ruled := taken[id]
-		if !ruled && !slices.ContainsFunc(list, func(f plainFault) bool { return f.id == id }) {
-			return id
-		}
-	}
+	return base + "-" + strconv.Itoa(a.lastFault)
 }
 
 func describeFault(f plainFault, counts map[string]faults.Counts) Fault {

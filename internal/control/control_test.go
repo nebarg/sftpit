@@ -26,7 +26,7 @@ func TestStatus(t *testing.T) {
 		t.Errorf("status = %d %v, want %v", code, body, want)
 	}
 
-	m.Server().Down(time.Minute, false)
+	m.Server().Down(time.Minute)
 	_, body = call(t, api, "GET", "/api/status", "")
 	sftp := body["sftp"].(map[string]any)
 	until, err := time.Parse(time.RFC3339Nano, sftp["down_until"].(string))

@@ -97,8 +97,8 @@ func TestSwitchScenarioRefusesAnUnknownName(t *testing.T) {
 			t.Errorf("SwitchScenario(flaky, %v) = %v, want ErrUnknownScenario", on, err)
 		}
 	}
-	if s := m.Status(); s.Revision != 1 {
-		t.Errorf("after refused switches, the revision is %d, want 1", s.Revision)
+	if got := m.Faults(); len(got) != 0 {
+		t.Errorf("after refused switches, Faults = %+v, want none", got)
 	}
 }
 

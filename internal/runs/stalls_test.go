@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,6 +110,45 @@ func TestAReleaseAsAFreezeAtConnectIsAnnouncedEndsIt(t *testing.T) {
 	}
 	if line, err := bufio.NewReader(raw).ReadString('\n'); line != "" || !errors.Is(err, io.EOF) {
 		t.Errorf("read %q (%v), want the frozen connection closed once released", line, err)
+	}
+}
+
+func TestARemovedRuleReleasesAConnectionItHolds(t *testing.T) {
+	tests := []struct {
+		name   string
+		action sftpproxy.Action
+		// banner is set if the client gets the server's banner once the
+		// fault is released, and otherwise its connection is closed.
+		banner bool
+	}{
+		{"delay", sftpproxy.Delay{Duration: time.Minute}, true},
+		{"freeze", sftpproxy.Freeze{Limit: time.Minute}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := make(messages, 64)
+			held := connectRule(tt.action)
+			m, addr := startManager(t, Options{Logger: slog.New(logs)})
+			withRules(t, m, held)
+			raw, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			defer raw.Close()
+			testutil.ReceiveUntil(t, logs, "injected fault")
+			withRules(t, m)
+			if err := raw.SetDeadline(time.Now().Add(waitTimeout)); err != nil {
+				t.Fatal(err)
+			}
+			line, err := bufio.NewReader(raw).ReadString('\n')
+			switch {
+			case tt.banner && !strings.HasPrefix(line, "SSH-2.0-"):
+				t.Errorf("read %q (%v), want the server's banner once the delay is released", line, err)
+			case !tt.banner && (line != "" || !errors.Is(err, io.EOF)):
+				t.Errorf("read %q (%v), want the frozen connection closed once it is released", line, err)
+			}
+			testutil.ReceiveUntil(t, logs, "fault released")
+		})
 	}
 }
 

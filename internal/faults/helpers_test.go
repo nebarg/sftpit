@@ -10,21 +10,14 @@ import (
 	"github.com/nebarg/sftpit/internal/sftpwire"
 )
 
-const testSeed = faults.Seed(481516)
-
 var (
 	failure = sftpproxy.Fail{When: sftpproxy.Before, Status: sftpwire.StatusFailure}
 	denied  = sftpproxy.Fail{When: sftpproxy.Before, Status: sftpwire.StatusPermissionDenied}
 	cutOff  = sftpproxy.PartialUpload{Cutoff: 1 << 20, Result: failure}
+	outage  = sftpproxy.ListenerDown{Duration: 5 * time.Second}
 )
 
-var (
-	outage = sftpproxy.ListenerDown{Duration: 5 * time.Second, CloseExisting: true}
-	// drawnOutage is an outage whose rule draws its duration from
-	// someSeconds, as the configuration writes one.
-	drawnOutage = sftpproxy.ListenerDown{CloseExisting: true}
-	someSeconds = &faults.Range[time.Duration]{Min: time.Second, Max: time.Minute}
-)
+var stat = faults.Match{Operations: ops(faults.Stat)}
 
 func openFor(path string, flags uint32) sftpproxy.Request {
 	return sftpproxy.Request{Packet: &sftpwire.Open{Path: path, Flags: flags}, Path: path}
@@ -36,22 +29,32 @@ func on(p sftpwire.Packet, path string) sftpproxy.Request {
 
 func newEngine(t *testing.T, rules ...faults.Rule) *faults.Engine {
 	t.Helper()
-	e, err := faults.New(rules, testSeed, faults.Options{Logger: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	return newLoggedEngine(t, slog.New(slog.DiscardHandler), rules...)
+}
+
+// newLoggedEngine returns an engine with rules, which logs to logger.
+func newLoggedEngine(t *testing.T, logger *slog.Logger, rules ...faults.Rule) *faults.Engine {
+	t.Helper()
+	e := faults.New(logger)
+	replace(t, e, rules...)
 	return e
 }
 
-// session returns the faults of a session of user, logged in with key, or
-// with a password if key is "".
-func session(e *faults.Engine, user, key string) func(sftpproxy.Request) sftpproxy.Action {
-	return actions(e.Session(faults.Client{User: user, KeyFingerprint: key}))
+// replace replaces e's rules with rules, and returns the outages that
+// begins.
+func replace(t *testing.T, e *faults.Engine, rules ...faults.Rule) []faults.Outage {
+	t.Helper()
+	outages, err := e.Replace(rules)
+	if err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	return outages
 }
 
-// actions returns the action s decides for each request, without its rule.
-func actions(s *faults.Session) func(sftpproxy.Request) sftpproxy.Action {
-	return func(r sftpproxy.Request) sftpproxy.Action { return s.Decide(r).Action }
+// session returns the action e decides for each request of user, without
+// its rule.
+func session(e *faults.Engine, user string) func(sftpproxy.Request) sftpproxy.Action {
+	return func(r sftpproxy.Request) sftpproxy.Action { return e.Decide(user, r).Action }
 }
 
 // unreleased returns a without the release that the engine gives a delay,
@@ -77,9 +80,3 @@ func failOn(id string, m faults.Match) faults.Rule {
 }
 
 func ops(o ...faults.Operation) []faults.Operation { return o }
-
-func at(d time.Duration) *faults.Range[time.Duration] {
-	return &faults.Range[time.Duration]{Min: d, Max: d}
-}
-
-var stat = faults.Match{Operations: ops(faults.Stat)}

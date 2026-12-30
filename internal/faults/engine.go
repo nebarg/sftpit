@@ -1,113 +1,58 @@
+// Package faults decides which faults to inject. An Engine applies its rules
+// to each request, choosing the sftpproxy action of the first rule that
+// selects it.
 package faults
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
 )
 
-// ErrStaleRevision reports a change of rules that expects to replace a
-// revision that is no longer current.
-var ErrStaleRevision = errors.New("stale revision")
-
-// Engine applies fault rules to the requests of one run, which starts when
-// the engine is made. Each rule counts the requests it matches from the start
-// of the run, or from the change that applied it, and draws its random
-// decisions from the run's seed. Its methods are safe for concurrent use.
+// Engine applies fault rules to the requests of one run. It starts with no
+// rules, and each rule counts the requests it matches from when Replace added
+// it. Its methods are safe for concurrent use.
 type Engine struct {
-	seed   Seed
 	logger *slog.Logger
-	record func(events.Event)
+
+	// chance draws a number from 0 up to 1 for a rule's Probability.
+	chance func() float64
 
 	mu sync.Mutex
-	// revision numbers the rules: 1 for those the run starts with, and one
-	// more for each change.
-	revision uint64
 	// rules are in the order they are tried.
 	rules []*rule
-	// sessions are the sessions that have not ended, which the rules a
-	// change applies are timed for.
-	sessions map[*Session]struct{}
 	// stalls is closed to release the stalls and freezes in progress, and
 	// then replaced.
 	stalls chan struct{}
-
-	// timers are the faults at moments of the run itself.
-	timers []sftpproxy.Timer
 }
 
-// rule is a Rule with its counts and the state its decisions draw on, which
-// the engine's mu guards; removed is only ever closed, once.
+// rule is a Rule with its counts, which the engine's mu guards. Its removed
+// is only ever closed, once.
 type rule struct {
 	Rule
 	ops    []Operation
 	counts Counts
 
-	// activation is the revision that applied the rule, or 0 for a rule the
-	// run started with, and start is when it was applied, which a trigger
-	// anchored to the run measures from.
-	activation uint64
-	start      time.Time
+	// start is when the rule was added.
+	start time.Time
 
 	// removed is closed once a change removes the rule, which ends the
 	// waits it holds.
 	removed chan struct{}
 
-	// attempts counts the opens of each user, path or both, for a rule with
-	// an Attempt.
-	attempts map[attemptKey]uint64
-
-	// draws counts the requests of each user, path and operation, for a
-	// rule that makes random decisions.
-	draws map[drawKey]uint64
-
-	// connections holds the moment of each connection, for a rule with a
-	// moment measured from the connection, and users counts each user's
-	// connections, which draw their moments in turn.
-	connections map[uint64]*connectionMoment
-	users       map[string]uint64
-
-	// runAt is the moment of a rule with a moment measured from the run,
-	// once drawn, and usedRunAt is set once a rule for requests has applied
-	// at it.
-	runAt     *time.Duration
-	usedRunAt bool
+	// opens counts the opens of each path that a transfer's rule matched.
+	opens map[string]uint64
 }
 
-// connectionMoment is a connection's moment for a rule. Every session on the
-// connection shares it. Its used and fired are guarded by the engine's mu.
-type connectionMoment struct {
-	at time.Time
-
-	// key is the key of the decisions about the moment.
-	key Key
-
-	// used is set once a rule for requests has applied at the moment, and
-	// fired once a connection action has.
-	used, fired bool
-}
-
-type attemptKey struct{ user, path string }
-
-type drawKey struct {
-	user, path string
-	op         Operation
-}
-
-// Counts are what a rule has done in a run. A connection action at a moment
-// of the run counts sessions rather than requests, and one at a moment of
-// the connection counts connections: those whose client it matched, those
-// it was then timed for, and those it fired in. A listener_down at a moment
-// of the run is matched and selected once, for the run.
+// Counts are what a rule has done since it was added.
 type Counts struct {
 	// Matched counts the requests the rule matched.
 	Matched uint64
@@ -123,113 +68,56 @@ type Counts struct {
 	Fired uint64
 }
 
-// Options configure an Engine.
-type Options struct {
-	// Logger receives the faults the engine injects and, at debug level,
-	// each random decision. Nil means slog.Default().
-	Logger *slog.Logger
-
-	// Record, if set, receives each random decision and each fault a rule
-	// did not inject when its moment came, as events. It must be safe for
-	// concurrent use, and must not block.
-	Record func(events.Event)
+// Outage is a rule that takes the server down as it is added, with its
+// action.
+type Outage struct {
+	Rule string
+	Down sftpproxy.ListenerDown
 }
 
-// New returns an engine for rules, for a run that starts now. It draws its
-// random decisions from seed.
-func New(rules []Rule, seed Seed, opts Options) (*Engine, error) {
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	if err := Check(rules); err != nil {
-		return nil, err
-	}
-	e := &Engine{seed: seed, logger: logger, record: opts.Record, revision: 1, sessions: make(map[*Session]struct{}), stalls: make(chan struct{})}
-	start := time.Now()
-	for _, r := range tried(rules) {
-		e.rules = append(e.rules, newRule(r, 0, start))
-	}
-	e.timers = e.runTimers(e.rules)
-	return e, nil
+// New returns an engine with no rules, which logs the faults it injects to
+// logger.
+func New(logger *slog.Logger) *Engine {
+	return &Engine{logger: logger, chance: rand.Float64, stalls: make(chan struct{})}
 }
 
-// tried returns rules in the order they are tried: by priority, and as
-// given among equal priorities.
-func tried(rules []Rule) []Rule {
-	all := slices.Clone(rules)
-	slices.SortStableFunc(all, func(a, b Rule) int { return cmp.Compare(a.Priority, b.Priority) })
-	return all
-}
-
-func newRule(r Rule, activation uint64, start time.Time) *rule {
-	ru := &rule{
-		Rule:        r,
-		ops:         r.selectedAt(),
-		activation:  activation,
-		start:       start,
-		removed:     make(chan struct{}),
-		attempts:    make(map[attemptKey]uint64),
-		connections: make(map[uint64]*connectionMoment),
-		users:       make(map[string]uint64),
-	}
-	if r.Probability != nil || r.Duration != nil || r.Cutoff != nil || r.Trigger != nil {
-		ru.draws = make(map[drawKey]uint64)
-	}
-	return ru
-}
-
-// runTimers returns the timers of those of rules that take the listener
-// down at a moment of the run. e.mu must be held, or e not yet shared.
-func (e *Engine) runTimers(rules []*rule) []sftpproxy.Timer {
-	var timers []sftpproxy.Timer
-	for _, ru := range rules {
-		if !ru.timedByRun() {
-			continue
+// Check reports the first of rules that an engine cannot apply as written.
+func Check(rules []Rule) error {
+	ids := make(map[string]bool)
+	for _, r := range rules {
+		if r.ID == "" {
+			return errors.New("faults: a rule has no ID")
 		}
-		ru.counts.Matched++
-		ru.counts.Selected++
-		after := e.runMoment(ru)
-		action, drawn := e.drawn(ru, Key{Rule: ru.ID, Activation: ru.activation, Ordinal: 1})
-		f := firing{attrs: append([]any{"rule", ru.ID, "anchor", Run, "at", after}, drawn...)}
-		timers = append(timers, sftpproxy.Timer{At: ru.start.Add(after), Action: action, Reserve: e.reserveMoment(ru, f, nil), Rule: ru.ID})
+		if ids[r.ID] {
+			return fmt.Errorf("faults: rule ID %q is used twice", r.ID)
+		}
+		ids[r.ID] = true
+		if err := r.Check(); err != nil {
+			return fmt.Errorf("faults: rule %q: %w", r.ID, err)
+		}
 	}
-	return timers
+	return nil
 }
 
-// Timers returns the faults at moments of the run that act on the listener
-// rather than on a session, ListenerDowns, for the run to take whatever its
-// sessions are doing. Replace returns those of the rules it applies.
-func (e *Engine) Timers() []sftpproxy.Timer {
-	return e.timers
-}
-
-// Replace replaces the engine's rules with rules, all at once between two
-// requests, as the next revision, if revision is still the current one.
+// Replace replaces the engine's rules with rules, tried in the order given,
+// all at once between two requests. It fails, changing nothing, if Check
+// refuses rules.
 //
 // A rule with the ID and the definition of a current rule carries on as it
-// was, with its counts, ordinals and moments. Any other rule starts from
-// now: its attempts and occurrences count from the change, and a trigger
-// anchored to the run measures from it. A rule that is no longer there ends
-// the delays, stalls and freezes it holds at once, and none of its moments
-// come, but a transfer that it selected keeps its fault, so that a download
-// is never corrupted only in part.
+// was, with its counts. Any other rule starts from now. A rule that is no
+// longer there ends the delays, stalls and freezes it holds at once, but a
+// transfer that it selected keeps its fault, so that a download is never
+// corrupted only in part.
 //
-// Every session that has not ended is timed for the rules that start from
-// now, as a session that starts now would be, through its MoreTimers.
-// Replace returns the timers of those rules that take the listener down at
-// a moment of the run, for the run to take as it takes Timers.
-func (e *Engine) Replace(revision uint64, rules []Rule) ([]sftpproxy.Timer, error) {
+// Replace returns the outages of the rules that start from now and act
+// AtOnce, which count as having fired, for the caller to begin.
+func (e *Engine) Replace(rules []Rule) ([]Outage, error) {
 	if err := Check(rules); err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if revision != e.revision {
-		return nil, fmt.Errorf("faults: %w: the current revision is %d, not %d", ErrStaleRevision, e.revision, revision)
-	}
-	e.revision++
 	current := make(map[string]*rule, len(e.rules))
 	for _, ru := range e.rules {
 		current[ru.ID] = ru
@@ -238,7 +126,7 @@ func (e *Engine) Replace(revision uint64, rules []Rule) ([]sftpproxy.Timer, erro
 	// whose definition changed.
 	var next, fresh []*rule
 	var added, changed, kept []string
-	for _, r := range tried(rules) {
+	for _, r := range rules {
 		old := current[r.ID]
 		delete(current, r.ID)
 		if old != nil && reflect.DeepEqual(old.Rule, r) {
@@ -252,7 +140,7 @@ func (e *Engine) Replace(revision uint64, rules []Rule) ([]sftpproxy.Timer, erro
 		} else {
 			added = append(added, r.ID)
 		}
-		ru := newRule(r, e.revision, now)
+		ru := newRule(r, now)
 		next = append(next, ru)
 		fresh = append(fresh, ru)
 	}
@@ -261,14 +149,33 @@ func (e *Engine) Replace(revision uint64, rules []Rule) ([]sftpproxy.Timer, erro
 		close(ru.removed)
 	}
 	e.rules = next
-	// A connection's moments are drawn in the order the connections came,
-	// whatever order the map gives.
-	live := slices.SortedFunc(maps.Keys(e.sessions), func(a, b *Session) int { return cmp.Compare(a.client.Connection, b.client.Connection) })
-	for _, s := range live {
-		s.timeAdded(fresh, now)
+	e.logger.Info("rules changed", "added", added, "changed", changed, "removed", removed, "kept", kept)
+	return e.outages(fresh), nil
+}
+
+func newRule(r Rule, start time.Time) *rule {
+	return &rule{
+		Rule:    r,
+		ops:     r.selectedAt(),
+		start:   start,
+		removed: make(chan struct{}),
+		opens:   make(map[string]uint64),
 	}
-	e.logger.Info("rules changed", "from", revision, "to", e.revision, "added", added, "changed", changed, "removed", removed, "kept", kept)
-	return e.runTimers(fresh), nil
+}
+
+// outages fires those of rules that act AtOnce, and returns their outages.
+// e.mu must be held.
+func (e *Engine) outages(rules []*rule) []Outage {
+	var outages []Outage
+	for _, ru := range rules {
+		if down, ok := ru.Action.(sftpproxy.ListenerDown); ok && ru.AtOnce {
+			ru.counts.Matched++
+			ru.counts.Selected++
+			e.fire(ru, []any{"rule", ru.ID})
+			outages = append(outages, Outage{Rule: ru.ID, Down: down})
+		}
+	}
+	return outages
 }
 
 // ReleaseStalls releases every stall and freeze in progress, whichever rule
@@ -291,19 +198,18 @@ func (e *Engine) Released() <-chan struct{} {
 	return e.stalls
 }
 
-// RuleSet is an engine's rules at one revision, in the order they are
-// tried. Counts holds what each rule has done so far, by rule ID.
+// RuleSet is an engine's rules at one moment, in the order they are tried.
+// Counts holds what each rule has done so far, by rule ID.
 type RuleSet struct {
-	Revision uint64
-	Rules    []Rule
-	Counts   map[string]Counts
+	Rules  []Rule
+	Counts map[string]Counts
 }
 
 // Rules returns the engine's current rules.
 func (e *Engine) Rules() RuleSet {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	set := RuleSet{Revision: e.revision, Counts: make(map[string]Counts, len(e.rules))}
+	set := RuleSet{Counts: make(map[string]Counts, len(e.rules))}
 	for _, ru := range e.rules {
 		set.Rules = append(set.Rules, ru.Rule)
 		set.Counts[ru.ID] = ru.counts
@@ -311,99 +217,130 @@ func (e *Engine) Rules() RuleSet {
 	return set
 }
 
-// Revision returns the revision of the engine's rules: 1 for those the run
-// starts with, and one more for each change.
-func (e *Engine) Revision() uint64 {
+// Decide returns the action of the first rule that selects r, a request of
+// user, and fires for it, with the rule, if any, for sftpproxy.Options.Faults.
+// Every rule that matches r counts it, whichever rule is chosen, so which
+// requests a rule selects does not depend on the rules before it.
+func (e *Engine) Decide(user string, r sftpproxy.Request) sftpproxy.Fault {
+	return e.decide(user, operationOf(r), r.Path)
+}
+
+// Connect returns the action of the first rule that selects a connection as
+// it is accepted, before the SSH handshake, with the rule, if any: a Delay,
+// Drop, Freeze or ListenerDown. The client has not logged in yet, so no rule
+// for a user matches it.
+func (e *Engine) Connect() sftpproxy.Fault {
+	return e.decide("", Connect, "")
+}
+
+// Authenticate returns the action of the first rule that selects user's
+// login as the server accepts it, before telling the client, with the rule,
+// if any: a Delay, Drop, Freeze or ListenerDown.
+func (e *Engine) Authenticate(user string) sftpproxy.Fault {
+	return e.decide(user, Authenticate, "")
+}
+
+func (e *Engine) decide(user string, op Operation, path string) sftpproxy.Fault {
+	now := time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.revision
-}
-
-// Check reports the first of rules that an engine cannot apply as written.
-func Check(rules []Rule) error {
-	ids := make(map[string]bool)
-	for _, r := range rules {
-		if r.ID == "" {
-			return errors.New("faults: a rule has no ID")
+	var chosen *rule
+	var number uint64
+	for _, ru := range e.rules {
+		if ru.expired(now) || !ru.matches(user, op, path) {
+			continue
 		}
-		if ids[r.ID] {
-			return fmt.Errorf("faults: rule ID %q is used twice", r.ID)
-		}
-		ids[r.ID] = true
-		if err := r.Check(); err != nil {
-			return fmt.Errorf("faults: rule %q: %w", r.ID, err)
+		n := ru.count(path)
+		if chosen == nil && ru.selects(n) && !ru.spent() && e.fires(ru) {
+			chosen, number = ru, n
 		}
 	}
-	return nil
-}
-
-// fires reports whether r fires for the request of the decision k, which it
-// selects: always, unless r has a Probability.
-func (e *Engine) fires(r *rule, k Key) bool {
-	if r.Probability == nil {
-		return true
+	if chosen == nil {
+		return sftpproxy.Fault{}
 	}
-	k.Choice = "probability"
-	d := e.seed.Draw(k)
-	fires := d.Fires(*r.Probability)
-	e.logger.Debug("decision", "key", k, "draw", d, "probability", *r.Probability, "fires", fires)
-	e.decided(k, d, events.Decision{Probability: new(*r.Probability), Fired: &fires})
-	return fires
-}
-
-// decided records the decision k, which drew d, as an event.
-func (e *Engine) decided(k Key, d Draw, decision events.Decision) {
-	if e.record == nil {
-		return
+	chosen.counts.Selected++
+	attrs := []any{"rule", chosen.ID, "operation", op}
+	if !op.IsEvent() {
+		attrs = append(attrs, "path", path)
 	}
-	decision.Operation, decision.Ordinal, decision.Choice, decision.Draw = k.Operation, k.Ordinal, k.Choice, d.Fraction()
-	e.record(events.Event{Kind: events.DecisionDrawn, Rule: k.Rule, User: k.User, Path: k.Path, Decision: &decision})
-}
-
-// action returns r's action for the request of the decision k, with any
-// value r draws for it, which it also returns as log attributes.
-func (e *Engine) action(r *rule, k Key) (sftpproxy.Action, []any) {
-	a, drawn := e.drawn(r, k)
-	if r.timedByTransfer() {
-		at := e.moment(r, k)
-		return sftpproxy.Timed{After: at, Action: a}, append(drawn, "at", at)
+	if user != "" {
+		attrs = append(attrs, "user", user)
 	}
-	return a, drawn
+	attrs = append(attrs, "ordinal", number)
+	if chosen.isTransfer() {
+		e.logger.Debug("rule selected", attrs...)
+	} else {
+		e.fire(chosen, attrs)
+	}
+	return sftpproxy.Fault{Action: chosen.action(e.reserve(chosen, attrs)), Rule: chosen.ID}
 }
 
-// drawn returns r's action with the values r draws for the decision k, which
-// it also returns as log attributes, and with its waits released when r is
-// removed.
-func (e *Engine) drawn(r *rule, k Key) (sftpproxy.Action, []any) {
+// fires reports whether r fires for a request it selects: always, unless r
+// has a Probability.
+func (e *Engine) fires(r *rule) bool {
+	return r.Probability == nil || e.chance() < *r.Probability
+}
+
+// reserve returns the Reserve of a transfer that r selected, which lets the
+// fault take effect if r has not used up its MaxTriggers by then, even once a
+// change has removed r. It logs with attrs.
+func (e *Engine) reserve(r *rule, attrs []any) func() bool {
+	return func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.fire(r, attrs)
+	}
+}
+
+// fire counts r taking effect, logging it with attrs, and reports true,
+// unless r has used up its MaxTriggers. e.mu must be held.
+func (e *Engine) fire(r *rule, attrs []any) bool {
+	if r.spent() {
+		e.logger.Info("rule suppressed", append(attrs, "reason", "max_triggers")...)
+		return false
+	}
+	r.counts.Fired++
+	e.logger.Info("rule fired", attrs...)
+	return true
+}
+
+// expired reports whether the rule no longer applies at now.
+func (r *rule) expired(now time.Time) bool {
+	return r.For > 0 && now.Sub(r.start) >= r.For
+}
+
+func (r *rule) matches(user string, op Operation, path string) bool {
+	return slices.Contains(r.ops, op) &&
+		(r.Match.User == "" || r.Match.User == user) &&
+		r.Match.Path.matches(path)
+}
+
+// count counts a request at path that the rule matched, and returns its
+// number, as Match.Only counts it.
+func (r *rule) count(path string) uint64 {
+	r.counts.Matched++
+	if !r.isTransfer() {
+		return r.counts.Matched
+	}
+	r.opens[path]++
+	return r.opens[path]
+}
+
+// selects reports whether the rule selects the request numbered n.
+func (r *rule) selects(n uint64) bool {
+	return r.Match.Only == 0 || r.Match.Only == n
+}
+
+// spent reports whether the rule has taken effect as often as it may.
+func (r *rule) spent() bool {
+	return r.MaxTriggers > 0 && r.counts.Fired >= uint64(r.MaxTriggers)
+}
+
+// action returns the rule's action for one request: a wait ends once the
+// rule is removed, and a transfer's fault takes effect only if reserve lets
+// it.
+func (r *rule) action(reserve func() bool) sftpproxy.Action {
 	switch a := r.Action.(type) {
-	case sftpproxy.Delay:
-		if r.Duration != nil {
-			a.Duration = drawFrom(e, k, "duration", *r.Duration)
-			return r.released(a), []any{"duration", a.Duration}
-		}
-	case sftpproxy.ListenerDown:
-		if r.Duration != nil {
-			a.Duration = drawFrom(e, k, "duration", *r.Duration)
-			return a, []any{"duration", a.Duration}
-		}
-	case sftpproxy.PartialUpload:
-		if r.Cutoff != nil {
-			a.Cutoff = drawFrom(e, k, "cutoff", *r.Cutoff)
-			return r.released(a), []any{"cutoff", a.Cutoff}
-		}
-	case sftpproxy.PartialDownload:
-		if r.Cutoff != nil {
-			a.Cutoff = drawFrom(e, k, "cutoff", *r.Cutoff)
-			return r.released(a), []any{"cutoff", a.Cutoff}
-		}
-	}
-	return r.released(r.Action), nil
-}
-
-// released returns a with the delay, stall or freeze it holds, if any,
-// ended when the rule is removed.
-func (r *rule) released(a sftpproxy.Action) sftpproxy.Action {
-	switch a := a.(type) {
 	case sftpproxy.Delay:
 		a.Release = r.removed
 		return a
@@ -414,186 +351,17 @@ func (r *rule) released(a sftpproxy.Action) sftpproxy.Action {
 		a.Release = r.removed
 		return a
 	case sftpproxy.PartialUpload:
-		a.Result = r.released(a.Result)
+		a.Reserve = reserve
 		return a
 	case sftpproxy.PartialDownload:
-		a.Result = r.released(a.Result)
+		a.Reserve = reserve
+		return a
+	case sftpproxy.CorruptUpload:
+		a.Reserve = reserve
+		return a
+	case sftpproxy.CorruptDownload:
+		a.Reserve = reserve
 		return a
 	}
-	return a
-}
-
-// isRemoved reports whether a change has removed the rule.
-func (r *rule) isRemoved() bool {
-	select {
-	case <-r.removed:
-		return true
-	default:
-		return false
-	}
-}
-
-// moment returns the moment of r's trigger for the decision k: its at,
-// drawn if its bounds differ.
-func (e *Engine) moment(r *rule, k Key) time.Duration {
-	at := r.Trigger.At
-	if at.Min == at.Max {
-		return at.Min
-	}
-	return drawFrom(e, k, "at", *at)
-}
-
-// connectionMoment returns c's connection's moment for r, drawn the first
-// time one of its sessions asks.
-func (e *Engine) connectionMoment(r *rule, c Client) *connectionMoment {
-	m := r.connections[c.Connection]
-	if m == nil {
-		r.users[c.User]++
-		k := Key{Rule: r.ID, Activation: r.activation, User: c.User, Ordinal: r.users[c.User]}
-		m = &connectionMoment{at: c.Authenticated.Add(e.moment(r, k)), key: k}
-		r.connections[c.Connection] = m
-	}
-	return m
-}
-
-// runMoment returns the moment of r's trigger from the run, or from the
-// change that applied r, drawn once.
-func (e *Engine) runMoment(r *rule) time.Duration {
-	if r.runAt == nil {
-		at := e.moment(r, Key{Rule: r.ID, Activation: r.activation, Ordinal: 1})
-		r.runAt = &at
-	}
-	return *r.runAt
-}
-
-// drawFrom returns the value that the choice of the decision k draws from r.
-func drawFrom[T ~int64 | ~uint64](e *Engine, k Key, choice string, r Range[T]) T {
-	k.Choice = choice
-	d := e.seed.Draw(k)
-	v := Between(d, r.Min, r.Max)
-	e.logger.Debug("decision", "key", k, "draw", d, "min", r.Min, "max", r.Max, "value", v)
-	e.decided(k, d, events.Decision{Value: fmt.Sprint(v)})
-	return v
-}
-
-// firing is a rule firing as the engine logs and records it: the attributes
-// of its log records, and the user and path, if any, that an event of its
-// suppression names.
-type firing struct {
-	attrs      []any
-	user, path string
-}
-
-// reserveTransfer returns the Reserve of a transfer that r selected, which
-// lets the fault take effect if r has not used up its MaxTriggers by then,
-// even once a change has removed r.
-func (e *Engine) reserveTransfer(r *rule, f firing) func() bool {
-	return func() bool {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return e.fire(r, f)
-	}
-}
-
-// reserveMoment returns the Reserve of a moment that r timed, which lets the
-// fault take effect if r is still a current rule and has not
-// used up its MaxTriggers by then. Given once, a moment of a connection, the
-// fault takes effect only once, whichever of the connection's sessions it
-// is timed for.
-func (e *Engine) reserveMoment(r *rule, f firing, once *connectionMoment) func() bool {
-	return func() bool {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if r.isRemoved() {
-			e.suppressed(r, f, events.RuleRemoved)
-			return false
-		}
-		if once != nil {
-			if once.fired {
-				return false
-			}
-			once.fired = true
-		}
-		return e.fire(r, f)
-	}
-}
-
-// suppressed logs and records that r did not inject the fault of f when its
-// moment came, for reason.
-func (e *Engine) suppressed(r *rule, f firing, reason events.Reason) {
-	e.logger.Info("rule suppressed", append(f.attrs, "reason", reason)...)
-	if e.record != nil {
-		e.record(events.Event{Kind: events.Suppressed, Rule: r.ID, User: f.user, Path: f.path, Reason: reason})
-	}
-}
-
-// fire counts f, a firing of r, and reports true, unless r has used up its
-// MaxTriggers. e.mu must be held.
-func (e *Engine) fire(r *rule, f firing) bool {
-	if r.spent() {
-		e.suppressed(r, f, events.MaxTriggers)
-		return false
-	}
-	r.counts.Fired++
-	e.logger.Info("rule fired", f.attrs...)
-	return true
-}
-
-func (r *rule) matches(c Client, op Operation, req sftpproxy.Request) bool {
-	return slices.Contains(r.ops, op) &&
-		r.matchesClient(c) &&
-		r.Match.Path.matches(req.Path) &&
-		r.Match.Target.matches(req.Target)
-}
-
-func (r *rule) matchesClient(c Client) bool {
-	m := r.Match
-	return (m.User == "" || m.User == c.User) && (m.KeyFingerprint == "" || m.KeyFingerprint == c.KeyFingerprint)
-}
-
-// count counts a request the rule matched and returns its ordinal: its
-// attempt, for a rule with an Attempt, and otherwise its occurrence.
-func (r *rule) count(user, path string) uint64 {
-	r.counts.Matched++
-	a := r.Match.Attempt
-	if a == nil {
-		return r.counts.Matched
-	}
-	var k attemptKey
-	if a.PerUser {
-		k.user = user
-	}
-	if a.PerPath {
-		k.path = path
-	}
-	r.attempts[k]++
-	return r.attempts[k]
-}
-
-// decisionKey counts a request the rule matched among those with the same
-// user, path and operation, and returns the key of the rule's random
-// decisions about it, without a Choice.
-func (r *rule) decisionKey(user, path string, op Operation) Key {
-	k := Key{Rule: r.ID, Activation: r.activation, User: user, Path: path, Operation: string(op)}
-	if r.draws != nil {
-		dk := drawKey{user, path, op}
-		r.draws[dk]++
-		k.Ordinal = r.draws[dk]
-	}
-	return k
-}
-
-func (r *rule) selects(ordinal uint64) bool {
-	switch m := r.Match; {
-	case m.Attempt != nil:
-		return slices.Contains(m.Attempt.Numbers, ordinal)
-	case m.Occurrence != nil:
-		return slices.Contains(m.Occurrence, ordinal)
-	}
-	return true
-}
-
-// spent reports whether the rule has taken effect as often as it may.
-func (r *rule) spent() bool {
-	return r.MaxTriggers > 0 && r.counts.Fired >= uint64(r.MaxTriggers)
+	return r.Action
 }

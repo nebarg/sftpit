@@ -412,10 +412,10 @@ func (f Fault) compile() (faults.Rule, error) {
 		if f.After || f.Folder != "" || f.File != "" || f.Names != "" {
 			return r, errors.New("a server that goes down at once has no files or before and after; choose steps to take it down at one of them")
 		}
-		r.Trigger = &faults.Trigger{Anchor: faults.Run, At: &faults.Range[time.Duration]{}}
-	}
-	if def.atOnce && len(f.Steps) == 0 && (f.User != "" || f.Percent != nil || f.Only != nil) {
-		return r, errors.New("a server that goes down at once goes down for everyone, every time; leave out user, percent and only")
+		if f.User != "" || f.Percent != nil || f.Only != nil {
+			return r, errors.New("a server that goes down at once goes down for everyone, every time; leave out user, percent and only")
+		}
+		r.AtOnce = true
 	}
 	if err := f.often(&r); err != nil {
 		return r, err
@@ -532,7 +532,7 @@ func (f Fault) hide(bool, sftpproxy.When) (sftpproxy.Action, error) {
 
 func (f Fault) down(_ bool, when sftpproxy.When) (sftpproxy.Action, error) {
 	d, err := seconds(f.Seconds)
-	return sftpproxy.ListenerDown{When: when, Duration: d, CloseExisting: true}, err
+	return sftpproxy.ListenerDown{When: when, Duration: d}, err
 }
 
 // The most a fault's settings can be. Each is well beyond what a test
@@ -572,13 +572,7 @@ func (f Fault) often(r *faults.Rule) error {
 		if *f.Only > maxTimes {
 			return fmt.Errorf("only must be at most %d", maxTimes)
 		}
-		// A transfer is decided as its file opens, so its times count the
-		// opens of each file rather than each piece of data.
-		if r.IsTransfer() {
-			r.Match.Attempt = &faults.Attempt{PerPath: true, Numbers: []uint64{*f.Only}}
-		} else {
-			r.Match.Occurrence = []uint64{*f.Only}
-		}
+		r.Match.Only = *f.Only
 	case f.Percent != nil:
 		if !(*f.Percent > 0 && *f.Percent <= 100) {
 			return errors.New("percent must be above 0 and at most 100")
@@ -589,10 +583,10 @@ func (f Fault) often(r *faults.Rule) error {
 		if err != nil {
 			return err
 		}
-		if r.Trigger != nil {
+		if r.AtOnce {
 			return errors.New("a server that goes down at once can't also last for some minutes; give its seconds instead")
 		}
-		r.Trigger = &faults.Trigger{Anchor: faults.Run, Window: &faults.Window{Until: until}}
+		r.For = until
 	}
 	return nil
 }

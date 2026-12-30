@@ -18,7 +18,6 @@ import (
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/faults"
 	"github.com/nebarg/sftpit/internal/sftpproxy"
-	"github.com/nebarg/sftpit/internal/sftpwire"
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/testutil"
 )
@@ -269,29 +268,14 @@ func TestConfinedUserWhoseHomeWasRemovedIsRefusedAndLogged(t *testing.T) {
 	testutil.ReceiveUntil(t, logs, "sftp handler failed")
 }
 
-func TestResetStartsARunWithoutFaultsAndAFreshSeed(t *testing.T) {
-	m, addr := startManager(t, Options{Scenarios: testScenarios(t), Scenario: "unreliable-light"})
-	deny := faults.Rule{ID: "deny-stats", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Fail{Status: sftpwire.StatusPermissionDenied}}
+func TestResetStartsARunWithoutFaults(t *testing.T) {
+	m := newManager(t, Options{Scenarios: testScenarios(t), Scenario: "unreliable-light"})
 	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
-	}
-	set := m.Status()
-	// Ahead of the scenario's rules, which would otherwise delay or fail
-	// the stat now and then.
-	if _, err := changeRules(m, set.Revision, append([]faults.Rule{deny}, m.current.rules.Rules().Rules...)); err != nil {
-		t.Fatalf("changeRules: %v", err)
-	}
-	first := startSeed(t, m)
-	c, _ := dialSFTP(t, addr)
-	if _, err := c.Stat("/"); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("a stat in the first run = %v, want it denied", err)
 	}
 
 	if _, err := m.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
-	}
-	if next := startSeed(t, m); next == first {
-		t.Errorf("the next run has the seed %s of the first", next)
 	}
 	if got := m.Faults(); len(got) != 0 {
 		t.Errorf("after a reset, Faults = %+v, want none", got)
@@ -308,40 +292,22 @@ func TestResetStartsARunWithoutFaultsAndAFreshSeed(t *testing.T) {
 			t.Errorf("after a reset, scenario %s is on", s.Name)
 		}
 	}
-	c, _ = dialSFTP(t, addr)
-	if _, err := c.Stat("/"); err != nil {
-		t.Errorf("a stat after the reset = %v, want it to work", err)
-	}
 }
 
 func TestResetEndsAnOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newManager(t, Options{})
-		withRules(t, m, outageAt(time.Second))
-		time.Sleep(time.Second)
-		synctest.Wait()
+		if _, err := m.AddFault(config.Fault{Do: "down", Seconds: new(60.0)}); err != nil {
+			t.Fatalf("AddFault: %v", err)
+		}
 		if s := m.Status(); s.State != StateDown || !s.DownUntil.Equal(time.Now().Add(time.Minute)) {
-			t.Errorf("a second into the run, the status is %+v, want down for a minute", s)
+			t.Errorf("as the outage is added, the status is %+v, want down for a minute", s)
 		}
 		if _, err := m.Reset(t.Context()); err != nil {
 			t.Fatalf("Reset: %v", err)
 		}
 		if s := m.Status(); s.State != StateUp {
 			t.Errorf("after the reset, the status is %+v, want the next run up", s)
-		}
-	})
-}
-
-func TestResetStopsTheRunsTimers(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m := newManager(t, Options{})
-		withRules(t, m, outageAt(300*time.Millisecond))
-		if _, err := m.Reset(t.Context()); err != nil {
-			t.Fatalf("Reset: %v", err)
-		}
-		time.Sleep(time.Hour)
-		if s := m.Status(); s.State != StateUp {
-			t.Errorf("the status is %+v, want the next run, which has no faults, up", s)
 		}
 	})
 }
@@ -460,20 +426,6 @@ func TestCloseEndsTheRun(t *testing.T) {
 	if _, err := m.current.root.Stat("."); err == nil {
 		t.Error("the run's files are still open after Close")
 	}
-}
-
-func TestCloseStopsTheRunsTimers(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m := newManager(t, Options{})
-		withRules(t, m, outageAt(300*time.Millisecond))
-		if err := m.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		time.Sleep(time.Hour)
-		if fired := m.current.rules.Rules().Counts["outage"].Fired; fired != 0 {
-			t.Errorf("the run's timer fired %d times after Close", fired)
-		}
-	})
 }
 
 func awaitState(t *testing.T, m *Manager, want State) {
