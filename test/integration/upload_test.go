@@ -90,7 +90,7 @@ func TestOpenSSHRetryStoresTheWholeFile(t *testing.T) {
 	}
 }
 
-func uploadWithOpenSSH(t *testing.T, srv *server, work string) outcome {
+func uploadWithOpenSSH(t *testing.T, srv *testServer, work string) outcome {
 	t.Helper()
 	out, err := openSSH(t, openSSHOrSkip(t), srv, work, "-put orders.csv /orders.csv\n")
 	return openSSHOutcome(out, err)

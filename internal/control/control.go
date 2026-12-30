@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
@@ -35,19 +35,18 @@ import (
 const RequestHeader = "Sftpit-Control"
 
 const (
-	// resetTimeout bounds how long a reset waits for the sessions of the
-	// run it ends to finish.
+	// resetTimeout bounds how long a reset waits for the sessions it ends to
+	// finish.
 	resetTimeout = 30 * time.Second
 
 	// maxBodyBytes bounds a request body.
 	maxBodyBytes = 64 << 10
 )
 
-// Handler returns the control API and the dashboard for the runs that m
-// manages. It answers requests addressed to localhost, a loopback address or
-// one of opts.Hosts.
-func Handler(m *runs.Manager, opts Options) http.Handler {
-	a := &api{runs: m, opts: opts}
+// Handler returns the control API and the dashboard for srv. It answers
+// requests addressed to localhost, a loopback address or one of opts.Hosts.
+func Handler(srv *server.Server, opts Options) http.Handler {
+	a := &api{srv: srv, opts: opts}
 	mux := http.NewServeMux()
 	ui := dashboard()
 	mux.Handle("GET /{$}", ui)
@@ -74,22 +73,22 @@ func Handler(m *runs.Manager, opts Options) http.Handler {
 }
 
 type api struct {
-	runs *runs.Manager
+	srv  *server.Server
 	opts Options
 }
 
 func (a *api) status(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, newStatus(a.runs.Status()))
+	writeJSON(w, http.StatusOK, newStatus(a.srv.Status()))
 }
 
-// statusFor returns the HTTP status that answers err from the runs.
+// statusFor returns the HTTP status that answers err from the server.
 func statusFor(err error) int {
 	switch {
 	case errors.Is(err, config.ErrFixedScenario):
 		return http.StatusConflict
 	case errors.Is(err, config.ErrInvalidScenario), errors.Is(err, config.ErrInvalidFault):
 		return http.StatusBadRequest
-	case errors.Is(err, runs.ErrUnknownFault), errors.Is(err, config.ErrUnknownScenario):
+	case errors.Is(err, server.ErrUnknownFault), errors.Is(err, config.ErrUnknownScenario):
 		return http.StatusNotFound
 	case errors.Is(err, sshfront.ErrServerClosed):
 		return http.StatusServiceUnavailable
@@ -98,8 +97,8 @@ func statusFor(err error) int {
 }
 
 func (a *api) releaseStalls(w http.ResponseWriter, _ *http.Request) {
-	a.runs.ReleaseStalls()
-	writeJSON(w, http.StatusOK, newStatus(a.runs.Status()))
+	a.srv.ReleaseStalls()
+	writeJSON(w, http.StatusOK, newStatus(a.srv.Status()))
 }
 
 // Status is the reply to a status request or a release of held requests:
@@ -113,14 +112,14 @@ type Status struct {
 	Frozen  int        `json:"frozen"`
 }
 
-// SFTPStatus says whether clients can reach the current run.
+// SFTPStatus says whether clients can reach the server.
 type SFTPStatus struct {
-	State     runs.State `json:"state"`
-	DownUntil time.Time  `json:"down_until,omitzero"`
-	Error     string     `json:"error,omitempty"`
+	State     server.State `json:"state"`
+	DownUntil time.Time    `json:"down_until,omitzero"`
+	Error     string       `json:"error,omitempty"`
 }
 
-func newStatus(s runs.Status) Status {
+func newStatus(s server.Status) Status {
 	body := Status{
 		SFTP:    SFTPStatus{State: s.State, DownUntil: s.DownUntil.UTC()},
 		Started: s.Started,

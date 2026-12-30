@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"bufio"
@@ -20,8 +20,8 @@ import (
 
 func TestReleaseStallsLetsAStalledRequestGoOn(t *testing.T) {
 	stuck := faults.Rule{ID: "stuck", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Stall{When: sftpproxy.Before, Limit: time.Minute}}
-	m, addr := startManager(t, Options{})
-	withRules(t, m, stuck)
+	srv, addr := startServer(t, Options{})
+	withRules(t, srv, stuck)
 	c, _ := dialSFTP(t, addr)
 	for stat := 1; stat <= 2; stat++ {
 		done := make(chan error, 1)
@@ -29,13 +29,13 @@ func TestReleaseStallsLetsAStalledRequestGoOn(t *testing.T) {
 			_, err := c.Stat("/")
 			done <- err
 		}()
-		awaitFired(t, m, "stuck", uint64(stat))
+		awaitFired(t, srv, "stuck", uint64(stat))
 		select {
 		case err := <-done:
 			t.Fatalf("stat %d returned %v before the release", stat, err)
 		case <-time.After(100 * time.Millisecond):
 		}
-		m.ReleaseStalls()
+		srv.ReleaseStalls()
 		if err := testutil.Receive(t, done); err != nil {
 			t.Errorf("stat %d after the release = %v", stat, err)
 		}
@@ -57,15 +57,15 @@ func TestReleaseStallsClosesAConnectionFrozenAtConnectButLeavesADelay(t *testing
 		t.Run(tt.name, func(t *testing.T) {
 			logs := make(messages, 64)
 			held := connectRule(tt.action)
-			m, addr := startManager(t, Options{Logger: slog.New(logs)})
-			withRules(t, m, held)
+			srv, addr := startServer(t, Options{Logger: slog.New(logs)})
+			withRules(t, srv, held)
 			raw, err := net.Dial("tcp", addr)
 			if err != nil {
 				t.Fatalf("Dial: %v", err)
 			}
 			defer raw.Close()
 			testutil.ReceiveUntil(t, logs, "injected fault")
-			m.ReleaseStalls()
+			srv.ReleaseStalls()
 			wait := waitTimeout
 			if !tt.closed {
 				wait = 300 * time.Millisecond
@@ -88,18 +88,18 @@ func TestReleaseStallsClosesAConnectionFrozenAtConnectButLeavesADelay(t *testing
 }
 
 func TestAReleaseAsAFreezeAtConnectIsAnnouncedEndsIt(t *testing.T) {
-	var m atomic.Pointer[Manager]
+	var srv atomic.Pointer[Server]
 	// A release just after the fault is announced must still end it, as
 	// one from the API can.
 	release := logHook(func(msg string) {
 		if msg != "injected fault" {
 			return
 		}
-		m.Load().ReleaseStalls()
+		srv.Load().ReleaseStalls()
 	})
-	started, addr := startManager(t, Options{Logger: slog.New(release)})
+	started, addr := startServer(t, Options{Logger: slog.New(release)})
 	withRules(t, started, connectRule(sftpproxy.Freeze{Limit: time.Minute}))
-	m.Store(started)
+	srv.Store(started)
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
@@ -128,15 +128,15 @@ func TestARemovedRuleReleasesAConnectionItHolds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := make(messages, 64)
 			held := connectRule(tt.action)
-			m, addr := startManager(t, Options{Logger: slog.New(logs)})
-			withRules(t, m, held)
+			srv, addr := startServer(t, Options{Logger: slog.New(logs)})
+			withRules(t, srv, held)
 			raw, err := net.Dial("tcp", addr)
 			if err != nil {
 				t.Fatalf("Dial: %v", err)
 			}
 			defer raw.Close()
 			testutil.ReceiveUntil(t, logs, "injected fault")
-			withRules(t, m)
+			withRules(t, srv)
 			if err := raw.SetDeadline(time.Now().Add(waitTimeout)); err != nil {
 				t.Fatal(err)
 			}
@@ -165,11 +165,11 @@ func (h logHook) Handle(_ context.Context, r slog.Record) error {
 func (h logHook) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h logHook) WithGroup(string) slog.Handler      { return h }
 
-func awaitFired(t *testing.T, m *Manager, id string, n uint64) {
+func awaitFired(t *testing.T, srv *Server, id string, n uint64) {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
 	for {
-		set := m.Rules()
+		set := srv.Rules()
 		if set.Counts[id].Fired >= n {
 			return
 		}

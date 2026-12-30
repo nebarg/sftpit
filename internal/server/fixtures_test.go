@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"crypto/sha256"
@@ -16,7 +16,7 @@ import (
 	"github.com/nebarg/sftpit/internal/testutil"
 )
 
-func TestSnapshotSeedKeepsWhatEachRunStartsWith(t *testing.T) {
+func TestSnapshotSeedKeepsWhatEachResetRestores(t *testing.T) {
 	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	seed := t.TempDir()
 	makeSeed(t, seed, map[string]string{"outgoing/orders.csv": "id,total\n", "Notes.TXT": "notes", "empty/": ""})
@@ -37,7 +37,7 @@ func TestSnapshotSeedKeepsWhatEachRunStartsWith(t *testing.T) {
 		t.Errorf("the snapshot of %s describes %+v, want the seed %s with %+v", s.source, s.files, seed, want)
 	}
 
-	// Later changes to the seed reach no run.
+	// Later changes to the seed do not reach the snapshot.
 	if err := os.Chmod(filepath.Join(seed, "outgoing"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -45,17 +45,17 @@ func TestSnapshotSeedKeepsWhatEachRunStartsWith(t *testing.T) {
 	files := restore(t, s)
 	for name, want := range map[string]string{"outgoing/orders.csv": "id,total\n", "Notes.TXT": "notes"} {
 		if b, err := os.ReadFile(filepath.Join(files, name)); err != nil || string(b) != want {
-			t.Errorf("the run's %s holds %q (%v), want %q", name, b, err, want)
+			t.Errorf("the restored %s holds %q (%v), want %q", name, b, err, want)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(files, "outgoing", "new.csv")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the run has a file added to the seed after the snapshot (%v)", err)
+		t.Errorf("restored a file added to the seed after the snapshot (%v)", err)
 	}
 	if info, err := os.Stat(filepath.Join(files, "outgoing")); err != nil || info.Mode().Perm() != 0o555 || !info.ModTime().Equal(stamp.Add(time.Hour)) {
-		t.Errorf("the run's outgoing directory is %v (%v), want the snapshot's mode and time", info, err)
+		t.Errorf("the restored outgoing directory is %v (%v), want the snapshot's mode and time", info, err)
 	}
 	if info, err := os.Stat(filepath.Join(files, "empty")); err != nil || !info.IsDir() {
-		t.Errorf("the run lacks the empty directory (%v)", err)
+		t.Errorf("the empty directory was not restored (%v)", err)
 	}
 }
 

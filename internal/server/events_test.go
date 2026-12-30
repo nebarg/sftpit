@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"fmt"
@@ -17,11 +17,11 @@ import (
 	"github.com/nebarg/sftpit/internal/sftpwire"
 )
 
-func TestEachRunRecordsItsEvents(t *testing.T) {
+func TestEventsAreRecordedUntilAReset(t *testing.T) {
 	deny := faults.Rule{ID: "deny", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Fail{Status: sftpwire.StatusPermissionDenied}}
-	m, addr := startManager(t, Options{})
-	withRules(t, m, deny)
-	rec := m.Events()
+	srv, addr := startServer(t, Options{})
+	withRules(t, srv, deny)
+	rec := srv.Events()
 	conn := dialSSH(t, addr)
 	c, err := sftp.NewClient(conn)
 	if err != nil {
@@ -53,20 +53,20 @@ func TestEachRunRecordsItsEvents(t *testing.T) {
 		t.Errorf("operation = %+v, want the STAT denied by deny", op)
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if got := m.Events().Events().Events; len(got) != 0 {
-		t.Errorf("the next run begins with the events %+v, want none", got)
+	if got := srv.Events().Events().Events; len(got) != 0 {
+		t.Errorf("after a reset, the events are %+v, want none", got)
 	}
 }
 
 func TestStatusCountsWaitsUntilTheyEnd(t *testing.T) {
 	stuck := faults.Rule{ID: "stuck", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Stall{When: sftpproxy.Before, Limit: time.Minute}}
 	frozen := connectRule(sftpproxy.Freeze{Limit: time.Minute})
-	m, addr := startManager(t, Options{})
-	withRules(t, m, stuck, frozen)
-	rec := m.Events()
+	srv, addr := startServer(t, Options{})
+	withRules(t, srv, stuck, frozen)
+	rec := srv.Events()
 
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -74,23 +74,23 @@ func TestStatusCountsWaitsUntilTheyEnd(t *testing.T) {
 	}
 	defer raw.Close()
 	awaitEvent(t, rec, events.FaultInjected)
-	if s := m.Status(); s.Frozen != 1 || s.Stalled != 0 {
+	if s := srv.Status(); s.Frozen != 1 || s.Stalled != 0 {
 		t.Errorf("status with a frozen connection: %d stalled, %d frozen; want 0 and 1", s.Stalled, s.Frozen)
 	}
-	m.ReleaseStalls()
+	srv.ReleaseStalls()
 	if e := awaitEvent(t, rec, events.FaultEnded); e.Reason != "released" || e.Rule != frozen.ID {
 		t.Errorf("fault_ended = %+v, want the freeze released", e)
 	}
 
 	// Without the freeze, a client can log in and stall.
-	withRules(t, m, stuck)
+	withRules(t, srv, stuck)
 	c, _ := dialSFTP(t, addr)
 	go func() { _, _ = c.Stat("/") }()
-	awaitFired(t, m, "stuck", 1)
-	if s := m.Status(); s.Stalled != 1 || s.Frozen != 0 {
+	awaitFired(t, srv, "stuck", 1)
+	if s := srv.Status(); s.Stalled != 1 || s.Frozen != 0 {
 		t.Errorf("status with a stall: %d stalled, %d frozen; want 1 and 0", s.Stalled, s.Frozen)
 	}
-	withRules(t, m)
+	withRules(t, srv)
 	deadline := time.Now().Add(waitTimeout)
 	for !slices.ContainsFunc(rec.Events().Events, func(e events.Event) bool {
 		return e.Kind == events.FaultEnded && e.Rule == stuck.ID && e.Reason == "canceled"
@@ -100,7 +100,7 @@ func TestStatusCountsWaitsUntilTheyEnd(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if s := m.Status(); s.Stalled != 0 {
+	if s := srv.Status(); s.Stalled != 0 {
 		t.Errorf("status after the stall's rule was removed: %d stalled, want 0", s.Stalled)
 	}
 }
@@ -124,8 +124,8 @@ func awaitEvent(t *testing.T, rec *events.Recorder, kind events.Kind) events.Eve
 }
 
 func TestActivityKeepsApartTransfersOfOneFile(t *testing.T) {
-	m, addr := startManager(t, Options{})
-	rec := m.Events()
+	srv, addr := startServer(t, Options{})
+	rec := srv.Events()
 	conn := dialSSH(t, addr)
 	first, err := sftp.NewClient(conn)
 	if err != nil {
@@ -189,26 +189,26 @@ func readBytes(t *testing.T, f *sftp.File, n int) {
 func TestReleaseStallsReturnsOnceTheStatusNoLongerCountsWhatItReleased(t *testing.T) {
 	stuck := faults.Rule{ID: "stuck", Match: faults.Match{Operations: []faults.Operation{faults.Stat}}, Action: sftpproxy.Stall{When: sftpproxy.Before, Limit: time.Minute}}
 	frozen := connectRule(sftpproxy.Freeze{Limit: time.Minute})
-	m, addr := startManager(t, Options{})
-	withRules(t, m, stuck, frozen)
+	srv, addr := startServer(t, Options{})
+	withRules(t, srv, stuck, frozen)
 
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
 	defer raw.Close()
-	awaitEvent(t, m.Events(), events.FaultInjected)
-	m.ReleaseStalls()
-	if s := m.Status(); s.Frozen != 0 {
+	awaitEvent(t, srv.Events(), events.FaultInjected)
+	srv.ReleaseStalls()
+	if s := srv.Status(); s.Frozen != 0 {
 		t.Errorf("status right after releasing a freeze: %d frozen, want 0", s.Frozen)
 	}
 
-	withRules(t, m, stuck)
+	withRules(t, srv, stuck)
 	c, _ := dialSFTP(t, addr)
 	go func() { _, _ = c.Stat("/") }()
-	awaitFired(t, m, "stuck", 1)
-	m.ReleaseStalls()
-	if s := m.Status(); s.Stalled != 0 {
+	awaitFired(t, srv, "stuck", 1)
+	srv.ReleaseStalls()
+	if s := srv.Status(); s.Stalled != 0 {
 		t.Errorf("status right after releasing a stall: %d stalled, want 0", s.Stalled)
 	}
 }

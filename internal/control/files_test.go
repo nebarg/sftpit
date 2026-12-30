@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 func TestFilesListARunsFiles(t *testing.T) {
@@ -28,15 +28,15 @@ func TestFilesListARunsFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "Old.csv"), []byte("id\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	m, api := start(t, runs.Options{SeedDir: seed})
-	if err := os.Remove(filepath.Join(m.FilesDir(), "Old.csv")); err != nil {
+	srv, api := start(t, server.Options{SeedDir: seed})
+	if err := os.Remove(filepath.Join(srv.FilesDir(), "Old.csv")); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/files"
 
 	code, body := call(t, api, "GET", path, "")
 	if code != http.StatusOK || body["files"] == nil {
-		t.Fatalf("GET %s = %d %v, want the run's files", path, code, body)
+		t.Fatalf("GET %s = %d %v, want the server's files", path, code, body)
 	}
 	if want := []any{map[string]any{"path": "/Old.csv", "size": 3.0}}; !equalJSON(body["deleted"], want) {
 		t.Errorf("deleted = %v, want %v", body["deleted"], want)
@@ -84,7 +84,7 @@ func TestFileContentIsADownloadThatAnswersRanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "page.html"), []byte("<script>alert(1)</script>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, api := start(t, runs.Options{SeedDir: seed})
+	_, api := start(t, server.Options{SeedDir: seed})
 	path := "/api/files/content?path=/page.html"
 
 	resp := get(t, api, path, nil)
@@ -139,7 +139,7 @@ func TestFilesRefuseAPathThatNamesNothing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "file.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, api := start(t, runs.Options{SeedDir: seed})
+	_, api := start(t, server.Options{SeedDir: seed})
 	for _, endpoint := range []string{"/api/files", "/api/files/content"} {
 		for query, want := range map[string]int{
 			"?path=/file.txt/sub": http.StatusNotFound,
@@ -153,7 +153,7 @@ func TestFilesRefuseAPathThatNamesNothing(t *testing.T) {
 }
 
 func TestFilesAreAConflictWhenSessionsPassThrough(t *testing.T) {
-	_, api := start(t, runs.Options{Upstream: &runs.Upstream{Address: "staging.example.com:22", Open: func(context.Context) (io.ReadWriteCloser, error) {
+	_, api := start(t, server.Options{Upstream: &server.Upstream{Address: "staging.example.com:22", Open: func(context.Context) (io.ReadWriteCloser, error) {
 		return nil, errors.New("not used")
 	}}})
 	for _, path := range []string{"/api/files", "/api/files/content?path=/orders.csv"} {

@@ -1,4 +1,4 @@
-package runs_test
+package server_test
 
 import (
 	"errors"
@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 func TestAWorkspaceIsDeletedOnClose(t *testing.T) {
-	w, err := runs.NewWorkspace()
+	w, err := server.NewWorkspace()
 	if err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}

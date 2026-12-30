@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 // TestOpenSSHPublishesThroughAPartFile has OpenSSH's sftp stand in for an
@@ -37,10 +37,10 @@ func TestOpenSSHPublishesThroughAPartFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m, srv := startRuns(t, runs.Options{})
+			srv := startSftpit(t, server.Options{})
 			// The first write to the temporary file is refused.
 			cutoff := config.Fault{Name: "First upload cutoff", Steps: []string{"write"}, Do: "refuse", File: temporaryPath, Only: new(uint64(1))}
-			if _, err := m.AddFault(cutoff); err != nil {
+			if _, err := srv.sftpit.AddFault(cutoff); err != nil {
 				t.Fatalf("AddFault: %v", err)
 			}
 			work := t.TempDir()
@@ -56,7 +56,7 @@ func TestOpenSSHPublishesThroughAPartFile(t *testing.T) {
 			}
 
 			srv.waitForSessions()
-			if got := m.Rules().Counts["first-upload-cutoff-1"]; got.Fired != 1 {
+			if got := srv.sftpit.Rules().Counts["first-upload-cutoff-1"]; got.Fired != 1 {
 				t.Errorf("the cutoff fired %+v, want once", got)
 			}
 			published, err := os.ReadFile(srv.path(publishedPath))

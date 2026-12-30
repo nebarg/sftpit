@@ -10,15 +10,15 @@ import (
 	"time"
 
 	"github.com/nebarg/sftpit/internal/control"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 func TestStatus(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	code, body := call(t, api, "GET", "/api/status", "")
 	want := map[string]any{
 		"sftp":    map[string]any{"state": "up"},
-		"started": m.Status().Started.Format(time.RFC3339Nano),
+		"started": srv.Status().Started.Format(time.RFC3339Nano),
 		"stalled": 0,
 		"frozen":  0,
 	}
@@ -26,7 +26,7 @@ func TestStatus(t *testing.T) {
 		t.Errorf("status = %d %v, want %v", code, body, want)
 	}
 
-	m.Server().Down(time.Minute)
+	srv.SSH().Down(time.Minute)
 	_, body = call(t, api, "GET", "/api/status", "")
 	sftp := body["sftp"].(map[string]any)
 	until, err := time.Parse(time.RFC3339Nano, sftp["down_until"].(string))
@@ -36,7 +36,7 @@ func TestStatus(t *testing.T) {
 }
 
 func TestTheAPIRefusesABadBody(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	tests := []struct {
 		body string
 		code int
@@ -55,8 +55,8 @@ func TestTheAPIRefusesABadBody(t *testing.T) {
 			t.Errorf("POST /api/faults with %.40s = %d %v, want %d saying %q", tt.body, code, body, tt.code, tt.want)
 		}
 	}
-	if len(m.Faults()) != 0 {
-		t.Errorf("refused requests added faults: %+v", m.Faults())
+	if len(srv.Faults()) != 0 {
+		t.Errorf("refused requests added faults: %+v", srv.Faults())
 	}
 }
 
@@ -65,8 +65,8 @@ func TestAFailedResetMakesTheRunsUnavailable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "orders.csv"), []byte("data"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	m, api := start(t, runs.Options{SeedDir: seed})
-	snapshot := filepath.Join(filepath.Dir(m.FilesDir()), "seed")
+	srv, api := start(t, server.Options{SeedDir: seed})
+	snapshot := filepath.Join(filepath.Dir(srv.FilesDir()), "seed")
 	moved := snapshot + "-moved"
 	if err := os.Rename(snapshot, moved); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestAFailedResetMakesTheRunsUnavailable(t *testing.T) {
 }
 
 func TestTheAPIRefusesRequestsFromElsewhere(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	tests := []struct {
 		name    string
 		method  string
@@ -117,7 +117,7 @@ func TestTheAPIRefusesRequestsFromElsewhere(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			before := m.Status().Started
+			before := srv.Status().Started
 			path := "/api/status"
 			if tt.method != "GET" {
 				path = "/api/reset"
@@ -135,16 +135,16 @@ func TestTheAPIRefusesRequestsFromElsewhere(t *testing.T) {
 			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
 				t.Errorf("the response allows the origin %q", got)
 			}
-			if reset := !m.Status().Started.Equal(before); reset != (tt.method == "POST" && tt.code == http.StatusNoContent) {
-				t.Errorf("the request reset the run: %v", reset)
+			if reset := !srv.Status().Started.Equal(before); reset != (tt.method == "POST" && tt.code == http.StatusNoContent) {
+				t.Errorf("the request reset the server: %v", reset)
 			}
 		})
 	}
 }
 
 func TestTheAPIAnswersTheHostsItIsGiven(t *testing.T) {
-	m, _ := start(t, runs.Options{})
-	api := control.Handler(m, control.Options{Hosts: []string{"sftpit", "fd00::1"}})
+	srv, _ := start(t, server.Options{})
+	api := control.Handler(srv, control.Options{Hosts: []string{"sftpit", "fd00::1"}})
 	for host, want := range map[string]int{
 		"sftpit:8122":             http.StatusOK,
 		"SFTPIT":                  http.StatusOK,

@@ -1,15 +1,4 @@
-// Package runs serves files through an SSH server of its own, as runs: a
-// run lasts from startup or a reset to the next reset, with faults of its
-// own. A Manager serves temporary files, restored from a snapshot of the
-// seed at each reset, or a host directory as it is, or passes every
-// session through to another SFTP server. It resets, and adds, switches
-// and removes the current run's faults, turns its scenarios on and off,
-// releases its stalls and gives its events and files. Each session passes
-// through the proxy, which can inject faults, on its way to the embedded
-// backend or the other server, and the connection hooks inject faults as
-// clients connect and log in. The workspace is a temporary directory holding the
-// temporary files, the seed's snapshot and host keys of its own.
-package runs
+package server
 
 import (
 	"context"
@@ -71,7 +60,7 @@ func Handler(open Opener, rules *faults.Engine, policy config.Policy, opts sftpp
 }
 
 // EmbeddedOpener returns an Opener of sessions on embedded, which serves
-// the run's files, starting in the user's home directory and confined to
+// the server's files, starting in the user's home directory and confined to
 // the user's root if it has one, and giving what it creates to the user's
 // owner in owners if it has one.
 func EmbeddedOpener(embedded *backend.Embedded, owners map[string]backend.Owner) Opener {

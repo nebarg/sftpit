@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"context"
@@ -22,7 +22,7 @@ import (
 	"github.com/nebarg/sftpit/internal/testutil"
 )
 
-func TestResetStartsAFreshRunFromTheSeed(t *testing.T) {
+func TestResetRestoresTheSeed(t *testing.T) {
 	seed := t.TempDir()
 	if err := os.Mkdir(filepath.Join(seed, "outgoing"), 0o755); err != nil {
 		t.Fatal(err)
@@ -30,45 +30,45 @@ func TestResetStartsAFreshRunFromTheSeed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seed, "outgoing", "orders.csv"), []byte("id,total\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	m, addr := startManager(t, Options{
+	srv, addr := startServer(t, Options{
 		SeedDir: seed,
-		Server:  sshfront.Config{Users: []sshfront.User{{Name: testUser, Password: testPassword, Home: "/partner"}}},
+		SSH:     sshfront.Config{Users: []sshfront.User{{Name: testUser, Password: testPassword, Home: "/partner"}}},
 	})
-	first := m.Status()
+	first := srv.Status()
 	c, ended := dialSFTP(t, addr)
 	if err := c.Remove("/outgoing/orders.csv"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	upload(t, c, "/outgoing/uploaded.csv", "uploaded")
-	// The seed's later changes reach no run.
+	// The seed's later changes are not restored.
 	if err := os.WriteFile(filepath.Join(seed, "outgoing", "orders.csv"), []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	next, err := m.Reset(t.Context())
+	next, err := srv.Reset(t.Context())
 	if err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	_ = testutil.Receive(t, ended)
-	if !next.Started.After(first.Started) || m.Status().Started != next.Started {
-		t.Errorf("Reset started at %v after %v, and the status has %v", next.Started, first.Started, m.Status().Started)
+	if !next.Started.After(first.Started) || srv.Status().Started != next.Started {
+		t.Errorf("Reset gave the start %v after %v, and the status has %v", next.Started, first.Started, srv.Status().Started)
 	}
 
 	c, _ = dialSFTP(t, addr)
 	if got := download(t, c, "/outgoing/orders.csv"); got != "id,total\n" {
-		t.Errorf("the next run's seeded file holds %q, want the seed as it was at the start", got)
+		t.Errorf("after a reset, the seeded file holds %q, want the seed as it was at the start", got)
 	}
 	if _, err := c.Stat("/outgoing/uploaded.csv"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the next run has the first run's upload (%v)", err)
+		t.Errorf("after a reset, the upload is still there (%v)", err)
 	}
 	if info, err := c.Stat("/partner"); err != nil || !info.IsDir() {
-		t.Errorf("the next run has no home directory for the user (%v)", err)
+		t.Errorf("after a reset, the user has no home directory (%v)", err)
 	}
 }
 
 func TestResetDeletesEvenADirectoryAClientLeftUnreadable(t *testing.T) {
-	m, _ := startManager(t, Options{})
-	locked := filepath.Join(m.FilesDir(), "locked")
+	srv, _ := startServer(t, Options{})
+	locked := filepath.Join(srv.FilesDir(), "locked")
 	testutil.WriteFile(t, filepath.Join(locked, "inner", "file"), "x")
 	for _, dir := range []string{filepath.Join(locked, "inner"), locked} {
 		if err := os.Chmod(dir, 0); err != nil {
@@ -76,17 +76,17 @@ func TestResetDeletesEvenADirectoryAClientLeftUnreadable(t *testing.T) {
 		}
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if got := listTree(t, m.FilesDir()); got != nil {
+	if got := listTree(t, srv.FilesDir()); got != nil {
 		t.Errorf("after a reset the files are %v, want none", got)
 	}
 }
 
 func TestResetRestoresTheFilesRoot(t *testing.T) {
-	m, addr := startManager(t, Options{})
-	fresh, err := os.Stat(m.FilesDir())
+	srv, addr := startServer(t, Options{})
+	fresh, err := os.Stat(srv.FilesDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +99,11 @@ func TestResetRestoresTheFilesRoot(t *testing.T) {
 		t.Fatalf("Chmod: %v", err)
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	_ = testutil.Receive(t, ended)
-	info, err := os.Stat(m.FilesDir())
+	info, err := os.Stat(srv.FilesDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,37 +113,37 @@ func TestResetRestoresTheFilesRoot(t *testing.T) {
 }
 
 func TestResetClearsAFilesRootAClientLeftUnreadable(t *testing.T) {
-	m, addr := startManager(t, Options{})
+	srv, addr := startServer(t, Options{})
 	c, ended := dialSFTP(t, addr)
 	upload(t, c, "/a.csv", "a")
 	if err := c.Chmod("/", 0); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	_ = testutil.Receive(t, ended)
-	if got := listTree(t, m.FilesDir()); got != nil {
+	if got := listTree(t, srv.FilesDir()); got != nil {
 		t.Errorf("after a reset the files are %v, want none", got)
 	}
 	c, _ = dialSFTP(t, addr)
 	upload(t, c, "/b.csv", "b")
 }
 
-func TestEveryRunStartsWithItsFolders(t *testing.T) {
-	m, addr := startManager(t, Options{Folders: []config.Folder{{Path: "/upload"}, {Path: "/in/orders"}}})
-	for _, run := range []string{"the first run", "the run after a reset"} {
+func TestTheFoldersAreMadeAtStartupAndAtEveryReset(t *testing.T) {
+	srv, addr := startServer(t, Options{Folders: []config.Folder{{Path: "/upload"}, {Path: "/in/orders"}}})
+	for _, when := range []string{"at startup", "after a reset"} {
 		c, ended := dialSFTP(t, addr)
 		for _, folder := range []string{"/upload", "/in/orders"} {
 			if info, err := c.Stat(folder); err != nil || !info.IsDir() {
-				t.Errorf("%s has no folder %s (%v)", run, folder, err)
+				t.Errorf("%s, there is no folder %s (%v)", when, folder, err)
 			}
 		}
 		if err := c.RemoveDirectory("/upload"); err != nil {
 			t.Fatalf("RemoveDirectory: %v", err)
 		}
-		if _, err := m.Reset(t.Context()); err != nil {
+		if _, err := srv.Reset(t.Context()); err != nil {
 			t.Fatalf("Reset: %v", err)
 		}
 		_ = testutil.Receive(t, ended)
@@ -155,14 +155,14 @@ func TestTheFilesDirectoryIsServedAndResetsLeaveItAsItIs(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(files, "foo", "upload", "kept.csv"), "from the host")
 	uid, gid := testutil.OtherOwner(t)
 	owner := backend.Owner{UID: uid, GID: gid}
-	m, addr := startManager(t, Options{
+	srv, addr := startServer(t, Options{
 		FilesDir: files,
-		Server:   sshfront.Config{Users: []sshfront.User{{Name: "foo", Password: testPassword, Home: "/", Root: "/foo"}}},
+		SSH:      sshfront.Config{Users: []sshfront.User{{Name: "foo", Password: testPassword, Home: "/", Root: "/foo"}}},
 		Folders:  []config.Folder{{Path: "/foo/in", Owner: &owner}},
 		Owners:   map[string]backend.Owner{"foo": owner},
 	})
-	if m.FilesDir() != files {
-		t.Errorf("the files are %s, want %s", m.FilesDir(), files)
+	if srv.FilesDir() != files {
+		t.Errorf("the files are %s, want %s", srv.FilesDir(), files)
 	}
 	c, ended := dialSFTPAs(t, addr, "foo")
 	if got := download(t, c, "/upload/kept.csv"); got != "from the host" {
@@ -170,7 +170,7 @@ func TestTheFilesDirectoryIsServedAndResetsLeaveItAsItIs(t *testing.T) {
 	}
 	upload(t, c, "/upload/new.csv", "uploaded")
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	_ = testutil.Receive(t, ended)
@@ -183,14 +183,14 @@ func TestTheFilesDirectoryIsServedAndResetsLeaveItAsItIs(t *testing.T) {
 	if got := download(t, c, "/upload/new.csv"); got != "uploaded" {
 		t.Errorf("after a reset new.csv holds %q, want the upload kept", got)
 	}
-	if got := listTree(t, m.workspace.FilesDir()); got != nil {
+	if got := listTree(t, srv.workspace.FilesDir()); got != nil {
 		t.Errorf("the workspace holds files %v besides the files directory", got)
 	}
 }
 
 func TestStartRefusesASeedAlongWithAFilesDirectory(t *testing.T) {
 	_, err := Start(tempWorkspace(t), Options{SeedDir: t.TempDir(), FilesDir: t.TempDir()})
-	if want := "runs: a seed cannot be restored into the files directory, which is served as it is"; err == nil || err.Error() != want {
+	if want := "server: a seed cannot be restored into the files directory, which is served as it is"; err == nil || err.Error() != want {
 		t.Errorf("Start error = %v, want %q", err, want)
 	}
 }
@@ -201,46 +201,46 @@ func TestEachConfinedUserHasHomeAndFoldersOfTheirOwn(t *testing.T) {
 		{Name: "foo", Password: testPassword, Home: "/", Root: "/home/foo"},
 		{Name: "bar", Password: testPassword, Home: "/", Root: "/home/bar"},
 	}
-	m, addr := startManager(t, Options{
-		Server:  sshfront.Config{Users: users},
+	srv, addr := startServer(t, Options{
+		SSH:     sshfront.Config{Users: users},
 		Folders: []config.Folder{{Path: "/home/foo/upload"}, {Path: "/home/bar/upload"}, {Path: "/home/bar/in/orders"}},
 	})
-	for _, run := range []string{"the first run", "the run after a reset"} {
+	for _, when := range []string{"at startup", "after a reset"} {
 		foo, fooEnded := dialSFTPAs(t, addr, "foo")
 		bar, barEnded := dialSFTPAs(t, addr, "bar")
 		shared, sharedEnded := dialSFTPAs(t, addr, testUser)
 
 		for _, c := range []*sftp.Client{foo, bar} {
 			if info, err := c.Stat("/upload"); err != nil || !info.IsDir() {
-				t.Errorf("%s: a user has no /upload (%v)", run, err)
+				t.Errorf("%s: a user has no /upload (%v)", when, err)
 			}
 			if wd, err := c.Getwd(); err != nil || wd != "/" {
-				t.Errorf("%s: Getwd = %q, %v; want /", run, wd, err)
+				t.Errorf("%s: Getwd = %q, %v; want /", when, wd, err)
 			}
 		}
 		if _, err := foo.Stat("/in/orders"); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: foo's /in/orders = %v, want it missing", run, err)
+			t.Errorf("%s: foo's /in/orders = %v, want it missing", when, err)
 		}
 		if info, err := bar.Stat("/in/orders"); err != nil || !info.IsDir() {
-			t.Errorf("%s: bar has no /in/orders (%v)", run, err)
+			t.Errorf("%s: bar has no /in/orders (%v)", when, err)
 		}
 
 		f, err := foo.Create("/upload/a.csv")
 		if err != nil {
-			t.Fatalf("%s: Create: %v", run, err)
+			t.Fatalf("%s: Create: %v", when, err)
 		}
 		f.Close()
 		if _, err := bar.Stat("/upload/a.csv"); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: bar sees foo's file: Stat = %v", run, err)
+			t.Errorf("%s: bar sees foo's file: Stat = %v", when, err)
 		}
 		if _, err := bar.Stat("/home/foo/upload/a.csv"); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: bar reaches foo's home: Stat = %v", run, err)
+			t.Errorf("%s: bar reaches foo's home: Stat = %v", when, err)
 		}
 		if _, err := shared.Stat("/home/foo/upload/a.csv"); err != nil {
-			t.Errorf("%s: a user of the whole tree does not see /home/foo/upload/a.csv: %v", run, err)
+			t.Errorf("%s: a user of the whole tree does not see /home/foo/upload/a.csv: %v", when, err)
 		}
 
-		if _, err := m.Reset(t.Context()); err != nil {
+		if _, err := srv.Reset(t.Context()); err != nil {
 			t.Fatalf("Reset: %v", err)
 		}
 		for _, ended := range []<-chan error{fooEnded, barEnded, sharedEnded} {
@@ -255,7 +255,7 @@ func TestConfinedUserWhoseHomeWasRemovedIsRefusedAndLogged(t *testing.T) {
 		{Name: "foo", Password: testPassword, Home: "/", Root: "/home/foo"},
 	}
 	logs := make(messages, 64)
-	_, addr := startManager(t, Options{Server: sshfront.Config{Users: users}, Logger: slog.New(logs)})
+	_, addr := startServer(t, Options{SSH: sshfront.Config{Users: users}, Logger: slog.New(logs)})
 	shared, _ := dialSFTP(t, addr)
 	if err := shared.RemoveDirectory("/home/foo"); err != nil {
 		t.Fatalf("RemoveDirectory: %v", err)
@@ -268,22 +268,22 @@ func TestConfinedUserWhoseHomeWasRemovedIsRefusedAndLogged(t *testing.T) {
 	testutil.ReceiveUntil(t, logs, "sftp handler failed")
 }
 
-func TestResetStartsARunWithoutFaults(t *testing.T) {
-	m := newManager(t, Options{Scenarios: testScenarios(t), Scenario: "unreliable-light"})
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
+func TestResetRemovesFaultsAndTurnsScenariosOff(t *testing.T) {
+	srv := newServer(t, Options{Scenarios: testScenarios(t), Scenario: "unreliable-light"})
+	if _, err := srv.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("after a reset, Faults = %+v, want none", got)
 	}
-	if set := m.Rules(); len(set.Rules) != 0 {
+	if set := srv.Rules(); len(set.Rules) != 0 {
 		t.Errorf("after a reset, the rules are %+v, want none", set)
 	}
-	scenarios, err := m.Scenarios()
+	scenarios, err := srv.Scenarios()
 	if err != nil {
 		t.Fatalf("Scenarios: %v", err)
 	}
@@ -296,18 +296,18 @@ func TestResetStartsARunWithoutFaults(t *testing.T) {
 
 func TestResetEndsAnOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := newManager(t, Options{})
-		if _, err := m.AddFault(config.Fault{Do: "down", Seconds: new(60.0)}); err != nil {
+		srv := newServer(t, Options{})
+		if _, err := srv.AddFault(config.Fault{Do: "down", Seconds: new(60.0)}); err != nil {
 			t.Fatalf("AddFault: %v", err)
 		}
-		if s := m.Status(); s.State != StateDown || !s.DownUntil.Equal(time.Now().Add(time.Minute)) {
+		if s := srv.Status(); s.State != StateDown || !s.DownUntil.Equal(time.Now().Add(time.Minute)) {
 			t.Errorf("as the outage is added, the status is %+v, want down for a minute", s)
 		}
-		if _, err := m.Reset(t.Context()); err != nil {
+		if _, err := srv.Reset(t.Context()); err != nil {
 			t.Fatalf("Reset: %v", err)
 		}
-		if s := m.Status(); s.State != StateUp {
-			t.Errorf("after the reset, the status is %+v, want the next run up", s)
+		if s := srv.Status(); s.State != StateUp {
+			t.Errorf("after the reset, the status is %+v, want the server up", s)
 		}
 	})
 }
@@ -336,8 +336,8 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 			if tt.upload {
 				opts = Options{FilesDir: t.TempDir(), Logger: slog.New(injected)}
 			}
-			m, addr := startManager(t, opts)
-			withRules(t, m, tt.rule)
+			srv, addr := startServer(t, opts)
+			withRules(t, srv, tt.rule)
 			c, _ := dialSFTP(t, addr)
 			go func() {
 				if tt.upload {
@@ -357,7 +357,7 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 			testutil.ReceiveUntil(t, injected, "injected fault")
 
 			start := time.Now()
-			if _, err := m.Reset(t.Context()); err != nil {
+			if _, err := srv.Reset(t.Context()); err != nil {
 				t.Fatalf("Reset: %v", err)
 			}
 			if took := time.Since(start); took > waitTimeout {
@@ -366,7 +366,7 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 			if !tt.upload {
 				return
 			}
-			uploaded := filepath.Join(m.FilesDir(), "upload.bin")
+			uploaded := filepath.Join(srv.FilesDir(), "upload.bin")
 			before, err := os.Stat(uploaded)
 			if err != nil {
 				t.Fatalf("the upload left no file: %v", err)
@@ -382,57 +382,57 @@ func TestResetWaitsForEverySessionToFinish(t *testing.T) {
 	}
 }
 
-func TestAFailedResetLeavesTheRunUnavailableUntilOneSucceeds(t *testing.T) {
-	m, addr := startManager(t, Options{})
-	first := m.Status()
-	free := holdSession(t, m, addr)
+func TestAFailedResetLeavesTheServerUnavailableUntilOneSucceeds(t *testing.T) {
+	srv, addr := startServer(t, Options{})
+	first := srv.Status()
+	free := holdSession(t, srv, addr)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := m.Reset(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := srv.Reset(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Reset = %v, want the deadline exceeded", err)
 	}
-	if s := m.Status(); s.State != StateUnavailable || !errors.Is(s.Err, context.DeadlineExceeded) || !s.Started.Equal(first.Started) {
-		t.Errorf("after the failed reset, the status is %+v, want the first run unavailable", s)
+	if s := srv.Status(); s.State != StateUnavailable || !errors.Is(s.Err, context.DeadlineExceeded) || !s.Started.Equal(first.Started) {
+		t.Errorf("after the failed reset, the status is %+v, want the server unavailable since it started", s)
 	}
 	assertNotAdmitted(t, addr)
 
 	reset := make(chan error, 1)
 	go func() {
-		_, err := m.Reset(t.Context())
+		_, err := srv.Reset(t.Context())
 		reset <- err
 	}()
-	awaitState(t, m, StateResetting)
+	awaitState(t, srv, StateResetting)
 	free()
 	if err := testutil.Receive(t, reset); err != nil {
 		t.Fatalf("Reset once the session has finished: %v", err)
 	}
-	if s := m.Status(); s.State != StateUp || s.Err != nil || !s.Started.After(first.Started) {
-		t.Errorf("after the reset, the status is %+v, want the next run up", s)
+	if s := srv.Status(); s.State != StateUp || s.Err != nil || !s.Started.After(first.Started) {
+		t.Errorf("after the reset, the status is %+v, want the server up", s)
 	}
 	c, _ := dialSFTP(t, addr)
 	if _, err := c.Stat("/"); err != nil {
-		t.Errorf("Stat in the next run: %v", err)
+		t.Errorf("Stat after the reset: %v", err)
 	}
 }
 
-func TestCloseEndsTheRun(t *testing.T) {
-	m, addr := startManager(t, Options{})
+func TestCloseEndsConnectionsAndClosesTheFiles(t *testing.T) {
+	srv, addr := startServer(t, Options{})
 	_, ended := dialSFTP(t, addr)
-	if err := m.Close(); err != nil {
+	if err := srv.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	_ = testutil.Receive(t, ended)
-	if _, err := m.current.root.Stat("."); err == nil {
-		t.Error("the run's files are still open after Close")
+	if _, err := srv.current.root.Stat("."); err == nil {
+		t.Error("the files are still open after Close")
 	}
 }
 
-func awaitState(t *testing.T, m *Manager, want State) {
+func awaitState(t *testing.T, srv *Server, want State) {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
 	for {
-		s := m.Status()
+		s := srv.Status()
 		if s.State == want {
 			return
 		}
@@ -488,21 +488,21 @@ func download(t *testing.T, c *sftp.Client, name string) string {
 	return string(b)
 }
 
-// TestAResetUnderwayWhenTheManagerClosesStartsNoRun checks that a reset
-// still waiting for a session when the Manager closes fails, rather than
-// starting a run that nothing would serve.
-func TestAResetUnderwayWhenTheManagerClosesStartsNoRun(t *testing.T) {
-	m, addr := startManager(t, Options{})
-	free := holdSession(t, m, addr)
+// TestAResetUnderwayWhenTheServerClosesFails checks that a reset still
+// waiting for a session when the Server closes fails, rather than opening
+// files again that nothing would close.
+func TestAResetUnderwayWhenTheServerClosesFails(t *testing.T) {
+	srv, addr := startServer(t, Options{})
+	free := holdSession(t, srv, addr)
 
 	reset := make(chan error, 1)
 	go func() {
-		_, err := m.Reset(t.Context())
+		_, err := srv.Reset(t.Context())
 		reset <- err
 	}()
-	awaitState(t, m, StateResetting)
+	awaitState(t, srv, StateResetting)
 	closed := make(chan error, 1)
-	go func() { closed <- m.Close() }()
+	go func() { closed <- srv.Close() }()
 	// The server closes its listener once it is closed, while the reset
 	// still waits for the session.
 	awaitRefused(t, addr)
@@ -514,7 +514,7 @@ func TestAResetUnderwayWhenTheManagerClosesStartsNoRun(t *testing.T) {
 	if err := testutil.Receive(t, closed); err != nil {
 		t.Errorf("Close: %v", err)
 	}
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); !errors.Is(err, sshfront.ErrServerClosed) {
+	if _, err := srv.AddFault(config.Fault{Preset: "deletes_fail"}); !errors.Is(err, sshfront.ErrServerClosed) {
 		t.Errorf("AddFault after Close = %v, want ErrServerClosed", err)
 	}
 }

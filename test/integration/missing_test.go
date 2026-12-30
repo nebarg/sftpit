@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 // TestOpenSSHMissesHiddenFiles hides 250 files with a hide fault
@@ -31,9 +31,9 @@ func TestOpenSSHMissesHiddenFiles(t *testing.T) {
 	data := randomBytes(64<<10 + 321)
 	writeFile(t, filepath.Join(seed, "outgoing", "orders.csv"), data)
 	var logs capturedLog
-	m, srv := startRuns(t, runs.Options{Logger: logs.logger(), SeedDir: seed})
+	srv := startSftpit(t, server.Options{Logger: logs.logger(), SeedDir: seed})
 	hide := config.Fault{Steps: []string{"open_read", "stat", "list", "remove", "rename"}, Do: "hide", Names: "hidden-*.csv"}
-	if _, err := m.AddFault(hide); err != nil {
+	if _, err := srv.sftpit.AddFault(hide); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
 	work := t.TempDir()

@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"context"
@@ -51,7 +51,7 @@ func (p sshChannelPipe) Read(b []byte) (int, error) {
 
 func TestSessionsPassThroughToTheUpstream(t *testing.T) {
 	u, _ := inMemoryUpstream()
-	m, addr := startManager(t, Options{Upstream: u})
+	srv, addr := startServer(t, Options{Upstream: u})
 	writer, _ := dialSFTP(t, addr)
 	writeFile(t, writer, "/report.csv", "a,b\n")
 
@@ -59,24 +59,24 @@ func TestSessionsPassThroughToTheUpstream(t *testing.T) {
 	if got := readFile(t, reader, "/report.csv"); got != "a,b\n" {
 		t.Errorf("another session read %q, want %q", got, "a,b\n")
 	}
-	if dir := m.FilesDir(); dir != "" {
+	if dir := srv.FilesDir(); dir != "" {
 		t.Errorf("FilesDir is %q, want none", dir)
 	}
-	if _, _, err := m.Files("/", false); !errors.Is(err, ErrNoFiles) {
+	if _, _, err := srv.Files("/", false); !errors.Is(err, ErrNoFiles) {
 		t.Errorf("Files returned %v, want ErrNoFiles", err)
 	}
-	if _, err := m.OpenFile("/report.csv"); !errors.Is(err, ErrNoFiles) {
+	if _, err := srv.OpenFile("/report.csv"); !errors.Is(err, ErrNoFiles) {
 		t.Errorf("OpenFile returned %v, want ErrNoFiles", err)
 	}
 
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
+	if _, err := srv.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
 	if err := writer.Remove("/report.csv"); err == nil {
 		t.Error("a delete passed through despite the fault")
 	}
 
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	after, _ := dialSFTP(t, addr)
@@ -87,7 +87,7 @@ func TestSessionsPassThroughToTheUpstream(t *testing.T) {
 
 func TestASessionItsClientEndsIsNotAnUpstreamFailure(t *testing.T) {
 	u, _ := inMemoryUpstream()
-	m, addr := startManager(t, Options{Upstream: u})
+	srv, addr := startServer(t, Options{Upstream: u})
 	conn := dialSSH(t, addr)
 	c, err := sftp.NewClient(conn)
 	if err != nil {
@@ -98,22 +98,22 @@ func TestASessionItsClientEndsIsNotAnUpstreamFailure(t *testing.T) {
 	}
 
 	conn.Close()
-	awaitEvent(t, m.Events(), events.Disconnected)
-	if slices.ContainsFunc(m.Events().Events().Events, func(e events.Event) bool { return e.Kind == events.UpstreamFailed }) {
+	awaitEvent(t, srv.Events(), events.Disconnected)
+	if slices.ContainsFunc(srv.Events().Events().Events, func(e events.Event) bool { return e.Kind == events.UpstreamFailed }) {
 		t.Error("a session its client ended was recorded as an upstream failure")
 	}
 }
 
 func TestARefusedUpstreamSessionIsRecorded(t *testing.T) {
 	refused := errors.New("upstream: log in to " + upstreamAddress + " as deploy: refused")
-	m, addr := startManager(t, Options{Upstream: &Upstream{Address: upstreamAddress, Open: func(context.Context) (io.ReadWriteCloser, error) {
+	srv, addr := startServer(t, Options{Upstream: &Upstream{Address: upstreamAddress, Open: func(context.Context) (io.ReadWriteCloser, error) {
 		return nil, refused
 	}}})
 
 	if _, err := sftp.NewClient(dialSSH(t, addr)); err == nil {
 		t.Error("an SFTP session started though the upstream refused it")
 	}
-	e := awaitEvent(t, m.Events(), events.UpstreamFailed)
+	e := awaitEvent(t, srv.Events(), events.UpstreamFailed)
 	if want := "log in to " + upstreamAddress + " as deploy: refused"; e.Error != want || e.User != testUser || e.Connection == 0 {
 		t.Errorf("recorded %+v, want %q for %s's connection", e, want, testUser)
 	}
@@ -121,28 +121,28 @@ func TestARefusedUpstreamSessionIsRecorded(t *testing.T) {
 
 func TestAnUpstreamThatEndsASessionIsRecorded(t *testing.T) {
 	u, servers := inMemoryUpstream()
-	m, addr := startManager(t, Options{Upstream: u})
+	srv, addr := startServer(t, Options{Upstream: u})
 	c, _ := dialSFTP(t, addr)
 
 	testutil.Receive(t, servers).Close()
 	if _, err := c.Stat("/"); err == nil {
 		t.Error("a request succeeded after the upstream ended its session")
 	}
-	e := awaitEvent(t, m.Events(), events.UpstreamFailed)
+	e := awaitEvent(t, srv.Events(), events.UpstreamFailed)
 	if want := upstreamAddress + " ended the session"; e.Error != want || e.User != testUser {
 		t.Errorf("recorded %+v, want %q for %s", e, want, testUser)
 	}
 }
 
 func TestAnUpstreamThatEndsASessionIsRecordedWhenAWriteFindsItFirst(t *testing.T) {
-	m, addr := startManager(t, Options{Upstream: &Upstream{Address: upstreamAddress, Open: func(context.Context) (io.ReadWriteCloser, error) {
+	srv, addr := startServer(t, Options{Upstream: &Upstream{Address: upstreamAddress, Open: func(context.Context) (io.ReadWriteCloser, error) {
 		return newEndedChannel(), nil
 	}}})
 
 	if _, err := sftp.NewClient(dialSSH(t, addr)); err == nil {
 		t.Error("an SFTP session started though the upstream had ended it")
 	}
-	e := awaitEvent(t, m.Events(), events.UpstreamFailed)
+	e := awaitEvent(t, srv.Events(), events.UpstreamFailed)
 	if want := upstreamAddress + " ended the session"; e.Error != want || e.User != testUser {
 		t.Errorf("recorded %+v, want %q for %s", e, want, testUser)
 	}
@@ -177,9 +177,9 @@ func TestStartRefusesFilesOfItsOwnWithAnUpstream(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts.Upstream = u
-			opts.Server = sshfront.Config{HostKeys: []ssh.Signer{newHostKey(t)}, Users: []sshfront.User{{Name: testUser, Password: testPassword}}}
-			if m, err := Start(tempWorkspace(t), opts); err == nil {
-				m.Close()
+			opts.SSH = sshfront.Config{HostKeys: []ssh.Signer{newHostKey(t)}, Users: []sshfront.User{{Name: testUser, Password: testPassword}}}
+			if srv, err := Start(tempWorkspace(t), opts); err == nil {
+				srv.Close()
 				t.Error("Start succeeded")
 			}
 		})

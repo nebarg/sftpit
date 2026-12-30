@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"errors"
@@ -21,31 +21,31 @@ import (
 )
 
 func TestFaultNamesOutliveTheirFaultsUntilAReset(t *testing.T) {
-	m := newManager(t, Options{})
-	added, err := m.AddFault(config.Fault{Preset: "deletes_fail"})
+	srv := newServer(t, Options{})
+	added, err := srv.AddFault(config.Fault{Preset: "deletes_fail"})
 	if err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	if _, err := m.AddFault(config.Fault{Name: "Mine", Preset: "renames_fail"}); err != nil {
+	if _, err := srv.AddFault(config.Fault{Name: "Mine", Preset: "renames_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	if err := m.RemoveFaults(); err != nil {
+	if err := srv.RemoveFaults(); err != nil {
 		t.Fatalf("RemoveFaults: %v", err)
 	}
 	want := map[string]string{added.ID: "Deletes fail", "mine-2": "Mine"}
-	if got := m.FaultNames(); !maps.Equal(got, want) {
+	if got := srv.FaultNames(); !maps.Equal(got, want) {
 		t.Errorf("FaultNames = %v, want %v", got, want)
 	}
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if got := m.FaultNames(); len(got) != 0 {
+	if got := srv.FaultNames(); len(got) != 0 {
 		t.Errorf("after a reset, FaultNames = %v, want none", got)
 	}
 }
 
 func TestAFaultCanBeAddedSwitchedAndRemoved(t *testing.T) {
-	m, addr := startManager(t, Options{})
+	srv, addr := startServer(t, Options{})
 	c, _ := dialSFTP(t, addr)
 	put := func(name string) {
 		t.Helper()
@@ -59,7 +59,7 @@ func TestAFaultCanBeAddedSwitchedAndRemoved(t *testing.T) {
 		t.Fatalf("Mkdir: %v", err)
 	}
 
-	added, err := m.AddFault(config.Fault{Preset: "deletes_fail", Folder: "/outgoing"})
+	added, err := srv.AddFault(config.Fault{Preset: "deletes_fail", Folder: "/outgoing"})
 	if err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
@@ -74,37 +74,37 @@ func TestAFaultCanBeAddedSwitchedAndRemoved(t *testing.T) {
 	if err := c.Remove("/b.csv"); err != nil {
 		t.Errorf("a delete elsewhere = %v, want it to work", err)
 	}
-	if got, err := m.Fault("deletes-fail-1"); err != nil || got.Happened != 1 {
+	if got, err := srv.Fault("deletes-fail-1"); err != nil || got.Happened != 1 {
 		t.Errorf("Fault = %+v, %v; want it to have happened once", got, err)
 	}
 
-	if off, err := m.SwitchFault("deletes-fail-1", false); err != nil || off.On || off.Happened != 0 {
+	if off, err := srv.SwitchFault("deletes-fail-1", false); err != nil || off.On || off.Happened != 0 {
 		t.Errorf("SwitchFault off = %+v, %v; want it off", off, err)
 	}
 	if err := c.Remove("/outgoing/a.csv"); err != nil {
 		t.Errorf("a delete with the fault off = %v, want it to work", err)
 	}
 	put("/outgoing/a.csv")
-	if _, err := m.SwitchFault("deletes-fail-1", true); err != nil {
+	if _, err := srv.SwitchFault("deletes-fail-1", true); err != nil {
 		t.Fatalf("SwitchFault on: %v", err)
 	}
 	if err := c.Remove("/outgoing/a.csv"); !errors.Is(err, os.ErrPermission) {
 		t.Errorf("a delete with the fault on again = %v, want it refused", err)
 	}
-	if got, _ := m.Fault("deletes-fail-1"); got.Happened != 1 {
+	if got, _ := srv.Fault("deletes-fail-1"); got.Happened != 1 {
 		t.Errorf("after switching on, the fault has happened %d times, want 1, counted from the switch", got.Happened)
 	}
 
-	if err := m.RemoveFault("deletes-fail-1"); err != nil {
+	if err := srv.RemoveFault("deletes-fail-1"); err != nil {
 		t.Fatalf("RemoveFault: %v", err)
 	}
 	if err := c.Remove("/outgoing/a.csv"); err != nil {
 		t.Errorf("a delete once the fault is removed = %v, want it to work", err)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("Faults = %+v, want none", got)
 	}
-	for _, err := range []error{m.RemoveFault("deletes-fail-1"), errOf(m.SwitchFault("nope", true)), errOf(m.Fault("nope"))} {
+	for _, err := range []error{srv.RemoveFault("deletes-fail-1"), errOf(srv.SwitchFault("nope", true)), errOf(srv.Fault("nope"))} {
 		if !errors.Is(err, ErrUnknownFault) {
 			t.Errorf("a missing fault = %v, want ErrUnknownFault", err)
 		}
@@ -114,14 +114,14 @@ func TestAFaultCanBeAddedSwitchedAndRemoved(t *testing.T) {
 func errOf(_ Fault, err error) error { return err }
 
 func TestAnAddedFaultIsTriedAfterTheOthers(t *testing.T) {
-	m, addr := startManager(t, Options{})
+	srv, addr := startServer(t, Options{})
 	c, _ := dialSFTP(t, addr)
 	mustCreate(t, c, "/a.csv")
 	for i, fault := range []config.Fault{
 		{Name: "Denied", Steps: []string{"remove"}, Do: "refuse", Error: "permission_denied"},
 		{Name: "Failed", Steps: []string{"remove"}, Do: "refuse", Error: "failure"},
 	} {
-		if _, err := m.AddFault(fault); err != nil {
+		if _, err := srv.AddFault(fault); err != nil {
 			t.Fatalf("AddFault: %v", err)
 		}
 		if err := c.Remove("/a.csv"); !errors.Is(err, os.ErrPermission) {
@@ -129,7 +129,7 @@ func TestAnAddedFaultIsTriedAfterTheOthers(t *testing.T) {
 		}
 	}
 	var got []string
-	for _, f := range m.Faults() {
+	for _, f := range srv.Faults() {
 		got = append(got, fmt.Sprintf("%s happened %d times", f.ID, f.Happened))
 	}
 	// Adding the second fault leaves the first's count as it was.
@@ -140,76 +140,76 @@ func TestAnAddedFaultIsTriedAfterTheOthers(t *testing.T) {
 
 func TestAnOutageAtOnceBeginsAsItsFaultIsSwitchedOn(t *testing.T) {
 	logs := make(messages, 64)
-	m := newManager(t, Options{Logger: slog.New(logs)})
-	added, err := m.AddFault(config.Fault{Name: "Outage", Do: "down", Seconds: new(60.0)})
+	srv := newServer(t, Options{Logger: slog.New(logs)})
+	added, err := srv.AddFault(config.Fault{Name: "Outage", Do: "down", Seconds: new(60.0)})
 	if err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	if s := m.Status(); added.Happened != 1 || s.State != StateDown {
+	if s := srv.Status(); added.Happened != 1 || s.State != StateDown {
 		t.Errorf("as the outage is added, it is %+v and the status %+v, want it to have happened and the server down", added, s)
 	}
 	testutil.ReceiveUntil(t, logs, "injected fault")
-	if got := m.Events().Events().Events; len(got) != 1 || got[0].Kind != events.FaultInjected || got[0].Rule != added.ID || got[0].Fault.Type != events.ListenerDownFault {
+	if got := srv.Events().Events().Events; len(got) != 1 || got[0].Kind != events.FaultInjected || got[0].Rule != added.ID || got[0].Fault.Type != events.ListenerDownFault {
 		t.Errorf("events = %+v, want the outage of %s", got, added.ID)
 	}
 
 	for _, on := range []bool{false, true} {
-		if _, err := m.SwitchFault(added.ID, on); err != nil {
+		if _, err := srv.SwitchFault(added.ID, on); err != nil {
 			t.Fatalf("SwitchFault(%t): %v", on, err)
 		}
 	}
-	if got := m.Events().Events().Events; len(got) != 2 {
+	if got := srv.Events().Events().Events; len(got) != 2 {
 		t.Errorf("events = %+v, want a second outage once the fault is switched back on", got)
 	}
 }
 
 func TestAFaultThatCannotWorkChangesNothing(t *testing.T) {
-	m, _ := startManager(t, Options{})
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail", User: "nobody"}); err == nil {
+	srv, _ := startServer(t, Options{})
+	if _, err := srv.AddFault(config.Fault{Preset: "deletes_fail", User: "nobody"}); err == nil {
 		t.Fatal("AddFault succeeded for an unknown user")
 	} else if !errors.Is(err, config.ErrInvalidFault) {
 		t.Errorf("AddFault for an unknown user = %v, want ErrInvalidFault", err)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("after a refused fault, Faults = %+v, want none", got)
 	}
-	if f, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil || f.ID != "deletes-fail-1" {
+	if f, err := srv.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil || f.ID != "deletes-fail-1" {
 		t.Errorf("AddFault after a refused fault = %q, %v; want deletes-fail-1, its number not taken", f.ID, err)
 	}
 }
 
-func TestFaultsCannotChangeOnceTheManagerCloses(t *testing.T) {
-	m := newManager(t, Options{})
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
+func TestFaultsCannotChangeOnceTheServerCloses(t *testing.T) {
+	srv := newServer(t, Options{})
+	if _, err := srv.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	if err := m.Close(); err != nil {
+	if err := srv.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	changes := map[string]func() error{
 		"AddFault": func() error {
-			_, err := m.AddFault(config.Fault{Preset: "deletes_fail"})
+			_, err := srv.AddFault(config.Fault{Preset: "deletes_fail"})
 			return err
 		},
 		"SwitchFault": func() error {
-			_, err := m.SwitchFault("deletes-fail-1", false)
+			_, err := srv.SwitchFault("deletes-fail-1", false)
 			return err
 		},
-		"RemoveFault":  func() error { return m.RemoveFault("deletes-fail-1") },
-		"RemoveFaults": m.RemoveFaults,
+		"RemoveFault":  func() error { return srv.RemoveFault("deletes-fail-1") },
+		"RemoveFaults": srv.RemoveFaults,
 	}
 	for name, change := range changes {
 		if err := change(); !errors.Is(err, sshfront.ErrServerClosed) {
 			t.Errorf("%s after Close = %v, want ErrServerClosed", name, err)
 		}
 	}
-	if got := m.Faults(); len(got) != 1 || !got[0].On {
+	if got := srv.Faults(); len(got) != 1 || !got[0].On {
 		t.Errorf("after Close, Faults = %+v, want deletes-fail-1 on", got)
 	}
 }
 
 func TestFaultIDsComeFromTheirNames(t *testing.T) {
-	m, _ := startManager(t, Options{})
+	srv, _ := startServer(t, Options{})
 	for _, tt := range []struct {
 		fault config.Fault
 		want  string
@@ -220,7 +220,7 @@ func TestFaultIDsComeFromTheirNames(t *testing.T) {
 		{config.Fault{Name: "Chaos", Preset: "slow_responses"}, "chaos-4"},
 		{config.Fault{Name: "!!!", Preset: "slow_responses"}, "fault-5"},
 	} {
-		got, err := m.AddFault(tt.fault)
+		got, err := srv.AddFault(tt.fault)
 		if err != nil || got.ID != tt.want {
 			t.Errorf("AddFault(%+v) = %q, %v; want %q", tt.fault, got.ID, err, tt.want)
 		}
@@ -228,14 +228,14 @@ func TestFaultIDsComeFromTheirNames(t *testing.T) {
 }
 
 func TestAResetRemovesTheFaults(t *testing.T) {
-	m, addr := startManager(t, Options{})
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
+	srv, addr := startServer(t, Options{})
+	if _, err := srv.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	if _, err := m.Reset(t.Context()); err != nil {
+	if _, err := srv.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("after a reset, Faults = %+v, want none", got)
 	}
 	c, _ := dialSFTP(t, addr)
@@ -246,22 +246,22 @@ func TestAResetRemovesTheFaults(t *testing.T) {
 }
 
 func TestFaultsAndScenariosCanBeReadWhileAResetWaits(t *testing.T) {
-	m, addr := startManager(t, Options{Scenarios: testScenarios(t)})
-	if _, err := m.SwitchScenario("unreliable-light", true); err != nil {
+	srv, addr := startServer(t, Options{Scenarios: testScenarios(t)})
+	if _, err := srv.SwitchScenario("unreliable-light", true); err != nil {
 		t.Fatalf("SwitchScenario: %v", err)
 	}
-	added, err := m.AddFault(config.Fault{Preset: "deletes_fail"})
+	added, err := srv.AddFault(config.Fault{Preset: "deletes_fail"})
 	if err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	had := m.Faults()
-	free := holdSession(t, m, addr)
+	had := srv.Faults()
+	free := holdSession(t, srv, addr)
 	reset := make(chan error, 1)
 	go func() {
-		_, err := m.Reset(t.Context())
+		_, err := srv.Reset(t.Context())
 		reset <- err
 	}()
-	awaitState(t, m, StateResetting)
+	awaitState(t, srv, StateResetting)
 
 	// promptly calls read, failing the test if it waits for the reset.
 	promptly := func(name string, read func()) {
@@ -278,17 +278,17 @@ func TestFaultsAndScenariosCanBeReadWhileAResetWaits(t *testing.T) {
 		}
 	}
 	var got []Fault
-	promptly("Faults", func() { got = m.Faults() })
+	promptly("Faults", func() { got = srv.Faults() })
 	if !reflect.DeepEqual(got, had) {
-		t.Errorf("during the reset, Faults = %+v, want the run's %+v", got, had)
+		t.Errorf("during the reset, Faults = %+v, want %+v as before it", got, had)
 	}
 	var fault Fault
-	promptly("Fault", func() { fault, err = m.Fault(added.ID) })
+	promptly("Fault", func() { fault, err = srv.Fault(added.ID) })
 	if err != nil || !reflect.DeepEqual(fault, added) {
 		t.Errorf("during the reset, Fault = %+v, %v; want %+v", fault, err, added)
 	}
 	var list []Scenario
-	promptly("Scenarios", func() { list, err = m.Scenarios() })
+	promptly("Scenarios", func() { list, err = srv.Scenarios() })
 	if err != nil {
 		t.Errorf("during the reset, Scenarios: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestFaultsAndScenariosCanBeReadWhileAResetWaits(t *testing.T) {
 	if err := testutil.Receive(t, reset); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("after the reset, Faults = %+v, want none", got)
 	}
 }
@@ -308,35 +308,35 @@ func TestFaultsAndScenariosCanBeReadWhileAResetWaits(t *testing.T) {
 // TestReadersSeeOnlyWholeChangesOfTheFaults checks that while faults are
 // added, switched and removed, a scenario is turned on and off, and a
 // change whose rules the engine refuses is made, a reader sees each change
-// whole or not at all, and the run's rules as of the same moment.
+// whole or not at all, and the engine's rules as of the same moment.
 func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
-	m := newManager(t, Options{Scenarios: testScenarios(t)})
+	srv := newServer(t, Options{Scenarios: testScenarios(t)})
 	const scenario, rounds, refusedID = "unreliable-moderate", 50, "refused"
-	resolved, rule, err := config.Fault{Preset: "deletes_fail"}.Compile(m.opts.Server.Users)
+	resolved, rule, err := config.Fault{Preset: "deletes_fail"}.Compile(srv.opts.SSH.Users)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 	// refused adds two faults with one ID, which the engine refuses.
 	refused := func() error {
-		m.resetting.Lock()
-		defer m.resetting.Unlock()
-		current := m.active()
+		srv.resetting.Lock()
+		defer srv.resetting.Unlock()
+		current := srv.active()
 		f := newPlainFault(refusedID, resolved, rule, "")
-		return m.replaceFaults(current, append(slices.Clone(current.faults), f, f))
+		return srv.replaceFaults(current, append(slices.Clone(current.faults), f, f))
 	}
 
 	var writers sync.WaitGroup
 	writers.Go(func() {
 		for range rounds {
-			f, err := m.AddFault(config.Fault{Preset: "deletes_fail"})
+			f, err := srv.AddFault(config.Fault{Preset: "deletes_fail"})
 			if err != nil {
 				t.Errorf("AddFault: %v", err)
 				return
 			}
-			if _, err := m.SwitchFault(f.ID, false); err != nil {
+			if _, err := srv.SwitchFault(f.ID, false); err != nil {
 				t.Errorf("SwitchFault: %v", err)
 			}
-			if err := m.RemoveFault(f.ID); err != nil {
+			if err := srv.RemoveFault(f.ID); err != nil {
 				t.Errorf("RemoveFault: %v", err)
 			}
 		}
@@ -344,7 +344,7 @@ func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 	writers.Go(func() {
 		for range rounds {
 			for _, on := range []bool{true, false} {
-				if _, err := m.SwitchScenario(scenario, on); err != nil {
+				if _, err := srv.SwitchScenario(scenario, on); err != nil {
 					t.Errorf("SwitchScenario(%t): %v", on, err)
 				}
 			}
@@ -367,14 +367,14 @@ func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 				return
 			default:
 			}
-			list := m.Faults()
+			list := srv.Faults()
 			if n := len(slices.DeleteFunc(slices.Clone(list), func(f Fault) bool { return f.Scenario != scenario })); n != 0 && n != 4 {
 				t.Errorf("Faults has %d of the scenario's 4 faults: %+v", n, list)
 			}
 			if slices.ContainsFunc(list, func(f Fault) bool { return f.ID == refusedID }) {
 				t.Errorf("Faults has the refused fault: %+v", list)
 			}
-			if _, err := m.Scenarios(); err != nil {
+			if _, err := srv.Scenarios(); err != nil {
 				t.Errorf("Scenarios: %v", err)
 			}
 		}
@@ -386,9 +386,9 @@ func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 				return
 			default:
 			}
-			m.mu.Lock()
-			list, set := m.current.faults, m.current.rules.Rules()
-			m.mu.Unlock()
+			srv.mu.Lock()
+			list, set := srv.current.faults, srv.current.rules.Rules()
+			srv.mu.Unlock()
 			for _, r := range set.Rules {
 				on := slices.ContainsFunc(list, func(f plainFault) bool { return f.id == r.ID && f.on })
 				if !on {

@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"context"
@@ -29,15 +29,15 @@ const (
 	waitTimeout  = testutil.WaitTimeout
 )
 
-// newManager starts runs in a new workspace with opts, for testUser, and
-// closes them when the test ends. Nothing serves them, so a test that dials
+// newServer starts a server in a new workspace with opts, for testUser, and
+// closes it when the test ends. It listens on no port, so a test that dials
 // no connection can run in a synctest bubble.
-func newManager(t *testing.T, opts Options) *Manager {
+func newServer(t *testing.T, opts Options) *Server {
 	t.Helper()
 	w := tempWorkspace(t)
-	opts.Server.HostKeys = []ssh.Signer{newHostKey(t)}
-	if opts.Server.Users == nil {
-		opts.Server.Users = []sshfront.User{{Name: testUser, Password: testPassword, Home: "/"}}
+	opts.SSH.HostKeys = []ssh.Signer{newHostKey(t)}
+	if opts.SSH.Users == nil {
+		opts.SSH.Users = []sshfront.User{{Name: testUser, Password: testPassword, Home: "/"}}
 	}
 	if opts.Limits == (backend.Limits{}) {
 		opts.Limits = backend.Limits{MaxFileBytes: 1 << 30, MaxTotalBytes: 1 << 30, MaxFiles: 1000, MaxOpenFiles: 100}
@@ -45,16 +45,16 @@ func newManager(t *testing.T, opts Options) *Manager {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	m, err := Start(w, opts)
+	srv, err := Start(w, opts)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := m.Close(); err != nil {
+		if err := srv.Close(); err != nil {
 			t.Errorf("Close: %v", err)
 		}
 	})
-	return m
+	return srv
 }
 
 // testScenarios returns the built-in scenarios, and saves scenarios in a
@@ -68,59 +68,60 @@ func testScenarios(t *testing.T) *config.Scenarios {
 	return s
 }
 
-// withRules replaces the current run's faults with ones that have rules,
-// which need not be rules that a config.Fault compiles to.
-func withRules(t *testing.T, m *Manager, rules ...faults.Rule) {
+// withRules replaces srv's faults with ones that have rules, which need not
+// be rules that a config.Fault compiles to.
+func withRules(t *testing.T, srv *Server, rules ...faults.Rule) {
 	t.Helper()
 	next := make([]plainFault, len(rules))
 	for i, r := range rules {
 		next[i] = plainFault{id: r.ID, rule: r, on: true}
 	}
-	m.resetting.Lock()
-	defer m.resetting.Unlock()
-	if err := m.replaceFaults(m.active(), next); err != nil {
+	srv.resetting.Lock()
+	defer srv.resetting.Unlock()
+	if err := srv.replaceFaults(srv.active(), next); err != nil {
 		t.Fatalf("replaceFaults: %v", err)
 	}
 }
 
-// startManager starts runs as newManager does, and serves them on a
-// loopback port, returning the manager and the address.
-func startManager(t *testing.T, opts Options) (*Manager, string) {
+// startServer starts a server as newServer does, listening on a loopback
+// port, and returns it and its address.
+func startServer(t *testing.T, opts Options) (*Server, string) {
 	t.Helper()
-	m := newManager(t, opts)
+	srv := newServer(t, opts)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- m.Server().Serve(ln) }()
-	// This runs before newManager's cleanup, so the server must close here.
+	go func() { served <- srv.SSH().Serve(ln) }()
+	// This runs before newServer's cleanup, so the SSH server must close
+	// here.
 	t.Cleanup(func() {
-		m.Server().Close()
+		srv.SSH().Close()
 		if err := <-served; !errors.Is(err, sshfront.ErrServerClosed) {
 			t.Errorf("Serve: %v", err)
 		}
 	})
-	return m, ln.Addr().String()
+	return srv, ln.Addr().String()
 }
 
-// holdSession starts an SFTP session of the current run of m, served at
-// addr, that outlasts its connection, as none of the proxy's do, so that a
-// reset waits for it. It returns a function that lets the session finish,
-// which the test's cleanup calls too, before the server is closed.
-func holdSession(t *testing.T, m *Manager, addr string) (free func()) {
+// holdSession starts an SFTP session of srv, which listens at addr, that
+// outlasts its connection, as none of the proxy's do, so that a reset waits
+// for it. It returns a function that lets the session finish, which the
+// test's cleanup calls too, before the server is closed.
+func holdSession(t *testing.T, srv *Server, addr string) (free func()) {
 	t.Helper()
 	release := make(chan struct{})
 	free = sync.OnceFunc(func() { close(release) })
 	t.Cleanup(free)
 	started := make(chan struct{}, 1)
-	m.mu.Lock()
-	m.current.handler = func(context.Context, *sshfront.Conn, io.ReadWriteCloser) error {
+	srv.mu.Lock()
+	srv.current.handler = func(context.Context, *sshfront.Conn, io.ReadWriteCloser) error {
 		started <- struct{}{}
 		<-release
 		return nil
 	}
-	m.mu.Unlock()
+	srv.mu.Unlock()
 	session, err := dialSSH(t, addr).NewSession()
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)

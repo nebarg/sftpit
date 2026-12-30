@@ -11,11 +11,11 @@ import (
 	"github.com/nebarg/sftpit/internal/config"
 	"github.com/nebarg/sftpit/internal/control"
 	"github.com/nebarg/sftpit/internal/events"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 func TestFaultsThroughTheAPI(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 
 	code, body := call(t, api, "POST", "/api/faults", `{"preset": "deletes_fail", "folder": "/outgoing"}`)
 	want := map[string]any{
@@ -32,8 +32,8 @@ func TestFaultsThroughTheAPI(t *testing.T) {
 	if code, body := call(t, api, "GET", "/api/faults", ""); code != http.StatusOK || !equalJSON(body, map[string]any{"faults": []any{want}}) {
 		t.Errorf("GET /api/faults = %d %v, want the fault", code, body)
 	}
-	if set := m.Rules(); len(set.Rules) != 1 || set.Rules[0].ID != "deletes-fail-1" {
-		t.Errorf("the run's rules are %+v; want the fault's", set.Rules)
+	if set := srv.Rules(); len(set.Rules) != 1 || set.Rules[0].ID != "deletes-fail-1" {
+		t.Errorf("the rules are %+v; want the fault's", set.Rules)
 	}
 
 	code, body = call(t, api, "PATCH", "/api/faults/deletes-fail-1", `{"on": false}`)
@@ -41,8 +41,8 @@ func TestFaultsThroughTheAPI(t *testing.T) {
 	if code != http.StatusOK || !equalJSON(body, want) {
 		t.Errorf("PATCH off = %d %v, want %v", code, body, want)
 	}
-	if set := m.Rules(); len(set.Rules) != 0 {
-		t.Errorf("with the fault off, the run has rules %+v, want none", set.Rules)
+	if set := srv.Rules(); len(set.Rules) != 0 {
+		t.Errorf("with the fault off, the rules are %+v, want none", set.Rules)
 	}
 
 	if code, _ := send(t, api, "DELETE", "/api/faults/deletes-fail-1", ""); code != http.StatusNoContent {
@@ -54,30 +54,30 @@ func TestFaultsThroughTheAPI(t *testing.T) {
 }
 
 func TestFaultsAreRemovedAllAtOnceAndByAReset(t *testing.T) {
-	m, api := start(t, runs.Options{Scenario: "own"})
+	srv, api := start(t, server.Options{Scenario: "own"})
 	for range 2 {
 		if code, body := call(t, api, "POST", "/api/faults", `{"preset": "slow_responses", "seconds": 1}`); code != http.StatusCreated {
 			t.Fatalf("POST /api/faults = %d %v", code, body)
 		}
 	}
-	if code, _ := send(t, api, "DELETE", "/api/faults", ""); code != http.StatusNoContent || len(m.Faults()) != 0 {
-		t.Errorf("DELETE /api/faults = %d, leaving %+v; want 204 and none, the scenario's included", code, m.Faults())
+	if code, _ := send(t, api, "DELETE", "/api/faults", ""); code != http.StatusNoContent || len(srv.Faults()) != 0 {
+		t.Errorf("DELETE /api/faults = %d, leaving %+v; want 204 and none, the scenario's included", code, srv.Faults())
 	}
-	if set := m.Rules(); len(set.Rules) != 0 {
+	if set := srv.Rules(); len(set.Rules) != 0 {
 		t.Errorf("after removing the faults, the rules are %+v, want none", set.Rules)
 	}
 
 	if code, body := call(t, api, "POST", "/api/faults", `{"preset": "deletes_fail"}`); code != http.StatusCreated {
 		t.Fatalf("POST /api/faults = %d %v", code, body)
 	}
-	before := m.Status().Started
+	before := srv.Status().Started
 	for _, body := range []string{"", "{}"} {
 		if code, got := send(t, api, "POST", "/api/reset", body); code != http.StatusNoContent {
 			t.Errorf("POST /api/reset with %q = %d %s, want 204", body, code, got)
 		}
 	}
-	if started := m.Status().Started; !started.After(before) || len(m.Faults()) != 0 {
-		t.Errorf("after a reset, started at %v with faults %+v; want a start after %v without faults", started, m.Faults(), before)
+	if started := srv.Status().Started; !started.After(before) || len(srv.Faults()) != 0 {
+		t.Errorf("after a reset, started at %v with faults %+v; want a start after %v without faults", started, srv.Faults(), before)
 	}
 	if code, got := send(t, api, "POST", "/api/reset", `{"scenario": "x"}`); code != http.StatusBadRequest || !strings.Contains(got, "unknown field") {
 		t.Errorf("POST /api/reset with a field = %d %s, want 400", code, got)
@@ -85,7 +85,7 @@ func TestFaultsAreRemovedAllAtOnceAndByAReset(t *testing.T) {
 }
 
 func TestTheAPIRefusesFaultsThatCannotWork(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	tests := []struct {
 		method, path, body string
 		code               int
@@ -108,7 +108,7 @@ func TestTheAPIRefusesFaultsThatCannotWork(t *testing.T) {
 }
 
 func TestAnInvalidFaultIsRefusedWithWhatIsWrong(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	for body, want := range map[string]string{
 		`{"preset": "oops"}`:                                          `there is no preset "oops"`,
 		`{"steps": ["remove"], "do": "explode"}`:                      `there is nothing to do called "explode"`,
@@ -121,13 +121,13 @@ func TestAnInvalidFaultIsRefusedWithWhatIsWrong(t *testing.T) {
 			t.Errorf("POST /api/faults %s = %d %v, want 400 and only %q", body, code, got, want)
 		}
 	}
-	if got := m.Faults(); len(got) != 0 {
+	if got := srv.Faults(); len(got) != 0 {
 		t.Errorf("after refused faults, Faults = %+v, want none", got)
 	}
 }
 
 func TestPresetsListWhatAFaultCanBe(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	code, body := call(t, api, "GET", "/api/presets", "")
 	if code != http.StatusOK {
 		t.Fatalf("GET /api/presets = %d %v", code, body)
@@ -157,13 +157,13 @@ func send(t *testing.T, api http.Handler, method, path, body string) (int, strin
 }
 
 func TestActivityKeepsTheNameOfAFaultRemovedSince(t *testing.T) {
-	m, api := start(t, runs.Options{})
+	srv, api := start(t, server.Options{})
 	if code, body := call(t, api, "POST", "/api/faults", `{"preset": "deletes_fail"}`); code != http.StatusCreated {
 		t.Fatalf("POST /api/faults = %d %v", code, body)
 	}
 	id := uint32(1)
-	m.Events().Record(events.Event{Kind: events.FaultInjected, Connection: 1, Session: 1, RequestID: &id, Request: "SSH_FXP_REMOVE", Path: "/a", Rule: "deletes-fail-1", Fault: &events.Fault{Type: "fail"}})
-	m.Events().Record(events.Event{Kind: events.Operation, Connection: 1, Session: 1, RequestID: &id, Request: "SSH_FXP_REMOVE", Path: "/a", Reply: "SSH_FX_PERMISSION_DENIED", Rule: "deletes-fail-1"})
+	srv.Events().Record(events.Event{Kind: events.FaultInjected, Connection: 1, Session: 1, RequestID: &id, Request: "SSH_FXP_REMOVE", Path: "/a", Rule: "deletes-fail-1", Fault: &events.Fault{Type: "fail"}})
+	srv.Events().Record(events.Event{Kind: events.Operation, Connection: 1, Session: 1, RequestID: &id, Request: "SSH_FXP_REMOVE", Path: "/a", Reply: "SSH_FX_PERMISSION_DENIED", Rule: "deletes-fail-1"})
 	if code, _ := send(t, api, "DELETE", "/api/faults/deletes-fail-1", ""); code != http.StatusNoContent {
 		t.Fatalf("DELETE = %d, want 204", code)
 	}
@@ -175,7 +175,7 @@ func TestActivityKeepsTheNameOfAFaultRemovedSince(t *testing.T) {
 }
 
 func TestActivityRefusesABadLimit(t *testing.T) {
-	_, api := start(t, runs.Options{})
+	_, api := start(t, server.Options{})
 	if code, body := call(t, api, "GET", "/api/activity", ""); code != http.StatusOK || len(body["lines"].([]any)) != 0 || body["partial"] != false {
 		t.Errorf("GET /api/activity = %d %v, want no lines yet", code, body)
 	}
@@ -187,8 +187,8 @@ func TestActivityRefusesABadLimit(t *testing.T) {
 }
 
 func TestTheRoutesNeedNoID(t *testing.T) {
-	m, api := start(t, runs.Options{})
-	started := m.Status().Started.Format(time.RFC3339Nano)
+	srv, api := start(t, server.Options{})
+	started := srv.Status().Started.Format(time.RFC3339Nano)
 	if code, body := call(t, api, "GET", "/api/status", ""); code != http.StatusOK || body["started"] != started {
 		t.Errorf("GET /api/status = %d %v, want the status", code, body)
 	}
@@ -196,7 +196,7 @@ func TestTheRoutesNeedNoID(t *testing.T) {
 		t.Errorf("GET /api/server = %d %v, want how to connect", code, body)
 	}
 	if code, body := call(t, api, "GET", "/api/files", ""); code != http.StatusOK || body["files"] == nil {
-		t.Errorf("GET /api/files = %d %v, want the current run's files", code, body)
+		t.Errorf("GET /api/files = %d %v, want the server's files", code, body)
 	}
 	if code, body := send(t, api, "GET", "/api/files/content?path=/missing", ""); code != http.StatusNotFound {
 		t.Errorf("GET /api/files/content of a missing file = %d %s, want 404", code, body)
@@ -207,12 +207,12 @@ func TestTheRoutesNeedNoID(t *testing.T) {
 }
 
 func TestChangesAreRefusedAsUnavailableOnceTheServerHasClosed(t *testing.T) {
-	m, api := start(t, runs.Options{})
-	f, err := m.AddFault(config.Fault{Preset: "deletes_fail"})
+	srv, api := start(t, server.Options{})
+	f, err := srv.AddFault(config.Fault{Preset: "deletes_fail"})
 	if err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	if err := m.Close(); err != nil {
+	if err := srv.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	for _, change := range []struct{ method, path, body string }{

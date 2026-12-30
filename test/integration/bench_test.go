@@ -27,7 +27,7 @@ func BenchmarkTransfer(b *testing.B) {
 	}
 	clients := []struct {
 		name     string
-		transfer func(t testing.TB, srv *server, work string, upload bool)
+		transfer func(t testing.TB, srv *testServer, work string, upload bool)
 	}{
 		{name: "pkg-sftp", transfer: transferWithPkgSFTP},
 		{name: "OpenSSH", transfer: transferWithOpenSSH},
@@ -56,7 +56,7 @@ func BenchmarkTransfer(b *testing.B) {
 
 // transferWithPkgSFTP uploads work/orders.csv to /orders.csv, or downloads
 // it back, with pkg/sftp's client and its concurrent requests.
-func transferWithPkgSFTP(tb testing.TB, srv *server, work string, upload bool) {
+func transferWithPkgSFTP(tb testing.TB, srv *testServer, work string, upload bool) {
 	tb.Helper()
 	c := pkgSFTPClient(tb, srv, ssh.Password(testPassword))
 	defer c.Close()

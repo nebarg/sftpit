@@ -21,8 +21,8 @@ type handler struct {
 	root  *os.Root
 	usage *usage
 
-	// base is where root is in the run's files, as an absolute path. The
-	// usage counts the whole run, so it takes paths from there.
+	// base is where root is in the backend's files, as an absolute path. The
+	// usage counts all of them, so it takes paths from there.
 	base string
 
 	// owner, if not nil, is given what the session creates.
@@ -166,7 +166,7 @@ func (h *handler) changing(names ...string) (done func()) {
 	return h.usage.change(names...)
 }
 
-// shared returns the path in the run's files of the virtual path name.
+// shared returns the path in the backend's files of the virtual path name.
 func (h *handler) shared(name string) string { return path.Join(h.base, name) }
 
 func (h *handler) Filecmd(r *sftp.Request) error {

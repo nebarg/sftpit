@@ -6,10 +6,10 @@ import (
 	"net/http"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
-// Fault is a fault of the current run as the API gives it: its ID, whether
+// Fault is a fault of the server's as the API gives it: its ID, whether
 // it is on, how many times it has happened since it was switched on, the
 // scenario that added it, if any, and the fault in plain terms, with its
 // preset and defaults filled in.
@@ -21,7 +21,7 @@ type Fault struct {
 	config.Fault
 }
 
-func newFault(f runs.Fault) Fault {
+func newFault(f server.Fault) Fault {
 	return Fault{ID: f.ID, On: f.On, Happened: f.Happened, Scenario: f.Scenario, Fault: f.Spec}
 }
 
@@ -37,7 +37,7 @@ func (a *api) presets(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *api) faults(w http.ResponseWriter, _ *http.Request) {
-	list := a.runs.Faults()
+	list := a.srv.Faults()
 	described := make([]Fault, len(list))
 	for i, f := range list {
 		described[i] = newFault(f)
@@ -46,7 +46,7 @@ func (a *api) faults(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *api) fault(w http.ResponseWriter, r *http.Request) {
-	f, err := a.runs.Fault(r.PathValue("id"))
+	f, err := a.srv.Fault(r.PathValue("id"))
 	if err != nil {
 		writeError(w, statusFor(err), err)
 		return
@@ -59,7 +59,7 @@ func (a *api) addFault(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &spec) {
 		return
 	}
-	f, err := a.runs.AddFault(spec)
+	f, err := a.srv.AddFault(spec)
 	if err != nil {
 		writeError(w, statusFor(err), err)
 		return
@@ -78,7 +78,7 @@ func (a *api) switchFault(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("on is required: true to switch the fault on, false to switch it off"))
 		return
 	}
-	f, err := a.runs.SwitchFault(r.PathValue("id"), *body.On)
+	f, err := a.srv.SwitchFault(r.PathValue("id"), *body.On)
 	if err != nil {
 		writeError(w, statusFor(err), err)
 		return
@@ -87,7 +87,7 @@ func (a *api) switchFault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) removeFault(w http.ResponseWriter, r *http.Request) {
-	if err := a.runs.RemoveFault(r.PathValue("id")); err != nil {
+	if err := a.srv.RemoveFault(r.PathValue("id")); err != nil {
 		writeError(w, statusFor(err), err)
 		return
 	}
@@ -95,15 +95,15 @@ func (a *api) removeFault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) removeFaults(w http.ResponseWriter, _ *http.Request) {
-	if err := a.runs.RemoveFaults(); err != nil {
+	if err := a.srv.RemoveFaults(); err != nil {
 		writeError(w, statusFor(err), err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// startAgain removes every fault, those of scenarios included, and puts
-// the starting files back, by starting a new run.
+// startAgain resets the server, which removes every fault, those of scenarios
+// included, and puts the starting files back.
 func (a *api) startAgain(w http.ResponseWriter, r *http.Request) {
 	// It takes no fields, but an empty body or {} will do.
 	if !decodeBody(w, r, &struct{}{}) {
@@ -113,7 +113,7 @@ func (a *api) startAgain(w http.ResponseWriter, r *http.Request) {
 	// part way would leave admission closed.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), resetTimeout)
 	defer cancel()
-	if _, err := a.runs.Reset(ctx); err != nil {
+	if _, err := a.srv.Reset(ctx); err != nil {
 		writeError(w, statusFor(err), err)
 		return
 	}

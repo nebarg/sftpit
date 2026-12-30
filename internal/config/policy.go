@@ -9,7 +9,7 @@ import (
 	"github.com/nebarg/sftpit/internal/sshfront"
 )
 
-// Policy is what clients may do, whatever faults a run injects.
+// Policy is what clients may do, whatever faults are injected.
 type Policy struct {
 	// ReadOnly are the paths that clients cannot change.
 	ReadOnly []ReadOnly

@@ -23,7 +23,7 @@ func TestRecorderNumbersAndTimesEachEvent(t *testing.T) {
 	}
 	for _, e := range got {
 		if e.Time.Location() != time.UTC || time.Duration(e.Elapsed) < time.Second {
-			t.Errorf("event %d at %v, %v into the run, want UTC and at least 1s in", e.ID, e.Time, time.Duration(e.Elapsed))
+			t.Errorf("event %d at %v, %v after the start, want UTC and at least 1s after", e.ID, e.Time, time.Duration(e.Elapsed))
 		}
 	}
 }

@@ -96,7 +96,7 @@ func TestOpenSSHTransparency(t *testing.T) {
 	}
 }
 
-func runOpenSSH(t *testing.T, sftpPath string, srv *server, work string) []line {
+func runOpenSSH(t *testing.T, sftpPath string, srv *testServer, work string) []line {
 	t.Helper()
 	out, err := openSSH(t, sftpPath, srv, work, openSSHBatch)
 	if err != nil {

@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// Recorder keeps the latest events of a run, numbering and timing each as
-// it is recorded, and counts the faults whose waits are in progress. Its
-// methods are safe for concurrent use.
+// Recorder keeps the latest events, numbering and timing each as it is
+// recorded, and counts the faults whose waits are in progress. Its methods
+// are safe for concurrent use.
 type Recorder struct {
 	start time.Time
 	limit int
@@ -27,8 +27,8 @@ type Recorder struct {
 	changed chan struct{}
 }
 
-// NewRecorder returns a recorder for a run that started at start, which
-// keeps its latest limit events.
+// NewRecorder returns a recorder that times events from start, and keeps the
+// latest limit of them.
 func NewRecorder(start time.Time, limit int) *Recorder {
 	return &Recorder{
 		start:   start,

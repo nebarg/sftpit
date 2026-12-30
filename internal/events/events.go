@@ -1,7 +1,7 @@
-// Package events records what happens in a run, numbered in the order it
+// Package events records what happens on the server, numbered in the order it
 // happens, for the activity the API serves: connections and logins, each
 // request and the reply its client got, and the faults injected and how their
-// waits ended. A Recorder keeps a run's latest events in memory, bounded.
+// waits ended. A Recorder keeps the latest events in memory, bounded.
 package events
 
 import (
@@ -102,16 +102,17 @@ const (
 	ClosedBySession Closed = "session_ended"
 )
 
-// Event is one thing that happened in a run. Which fields are set depends
-// on its Kind; the events of a connection carry its Connection and, once
-// the client has logged in, its User, and those of an SFTP session its
+// Event is one thing that happened on the server. Which fields are set
+// depends on its Kind; the events of a connection carry its Connection and,
+// once the client has logged in, its User, and those of an SFTP session its
 // Session.
 type Event struct {
-	// ID numbers the run's events from 1, in the order they were recorded.
+	// ID numbers a Recorder's events from 1, in the order they were
+	// recorded.
 	ID uint64 `json:"id"`
 
 	// Time is when the event happened, and Elapsed how long after the
-	// run's start.
+	// Recorder's start.
 	Time    time.Time `json:"time"`
 	Elapsed Millis    `json:"elapsed_ms"`
 
@@ -121,10 +122,10 @@ type Event struct {
 	User           string `json:"user,omitempty"`
 	KeyFingerprint string `json:"key_fingerprint,omitempty"`
 
-	// Session numbers the run's SFTP sessions from 1, so that the events of
-	// each of a connection's sessions can be told apart. Handle numbers a
-	// session's handles from 1: the handle an OPEN or OPENDIR returned, a
-	// request used, or a Transfer sums.
+	// Session numbers SFTP sessions from 1, so that the events of each of a
+	// connection's sessions can be told apart. Handle numbers a session's
+	// handles from 1: the handle an OPEN or OPENDIR returned, a request
+	// used, or a Transfer sums.
 	Session uint64 `json:"session,omitempty"`
 	Handle  uint64 `json:"handle,omitempty"`
 

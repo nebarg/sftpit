@@ -5,13 +5,13 @@ import (
 	"net/http"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/runs"
+	"github.com/nebarg/sftpit/internal/server"
 )
 
 // Scenario is a scenario as the API gives it: its name, where it is
-// defined, whether it is on in the current run, and its faults, with their
-// presets and defaults filled in. A saved scenario whose file holds no
-// valid scenario has an error and no faults.
+// defined, whether it is on, and its faults, with their presets and defaults
+// filled in. A saved scenario whose file holds no valid scenario has an error
+// and no faults.
 type Scenario struct {
 	Name        string         `json:"name"`
 	Source      config.Source  `json:"source"`
@@ -21,7 +21,7 @@ type Scenario struct {
 	Error       string         `json:"error,omitempty"`
 }
 
-func newScenario(s runs.Scenario) Scenario {
+func newScenario(s server.Scenario) Scenario {
 	body := Scenario{Name: s.Name, Source: s.Source, On: s.On, Description: s.Scenario.Description, Faults: []config.Fault{}}
 	if s.Err != nil {
 		body.Error = s.Err.Error()
@@ -37,7 +37,7 @@ func newScenario(s runs.Scenario) Scenario {
 }
 
 func (a *api) scenarios(w http.ResponseWriter, _ *http.Request) {
-	list, err := a.runs.Scenarios()
+	list, err := a.srv.Scenarios()
 	if err != nil {
 		writeError(w, statusFor(err), err)
 		return
@@ -60,7 +60,7 @@ func (a *api) switchScenario(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("on is required: true to turn the scenario on, false to turn it off"))
 		return
 	}
-	s, err := a.runs.SwitchScenario(r.PathValue("name"), *body.On)
+	s, err := a.srv.SwitchScenario(r.PathValue("name"), *body.On)
 	if err != nil {
 		writeError(w, statusFor(err), err)
 		return
@@ -73,7 +73,7 @@ func (a *api) saveScenario(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &sc) {
 		return
 	}
-	s, err := a.runs.SaveScenario(r.PathValue("name"), sc)
+	s, err := a.srv.SaveScenario(r.PathValue("name"), sc)
 	if err != nil {
 		writeError(w, statusFor(err), err)
 		return
@@ -82,7 +82,7 @@ func (a *api) saveScenario(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) deleteScenario(w http.ResponseWriter, r *http.Request) {
-	if err := a.runs.DeleteScenario(r.PathValue("name")); err != nil {
+	if err := a.srv.DeleteScenario(r.PathValue("name")); err != nil {
 		writeError(w, statusFor(err), err)
 		return
 	}

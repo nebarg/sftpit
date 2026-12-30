@@ -66,8 +66,7 @@ func TestPauseEndsAnOutage(t *testing.T) {
 }
 
 // TestAnOutageCanBeginOnceAPauseHasReturned checks that an outage begun
-// while admission is closed, as the next run's start can begin one, lasts
-// beyond Resume.
+// while admission is closed lasts beyond Resume.
 func TestAnOutageCanBeginOnceAPauseHasReturned(t *testing.T) {
 	handler, conns, _ := connPublisher()
 	logs := make(messages, 64)

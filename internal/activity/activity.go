@@ -1,4 +1,4 @@
-// Package activity groups the events of a run into lines that say what
+// Package activity groups the server's events into lines that say what
 // clients did, as the dashboard's feed shows them: a connection, a login, a
 // transfer with its reads or writes summed, a listing, or a single command,
 // each with its outcome and the requests behind it. It says only what the
@@ -102,7 +102,7 @@ type Request struct {
 	Duration events.Millis `json:"duration_ms,omitempty"`
 }
 
-// Lines returns the lines that evs, a run's events oldest first, make, in
+// Lines returns the lines that evs, a Recorder's events oldest first, make, in
 // the order they began. names gives faults' names by their rule IDs; a rule
 // without one is named by its ID.
 func Lines(evs []events.Event, names map[string]string) []Line {
@@ -147,7 +147,7 @@ type conn struct {
 	fault *events.Event
 }
 
-// handleKey identifies a handle, and requestKey a request, within a run.
+// handleKey identifies a handle, and requestKey a request, across sessions.
 type handleKey struct{ session, handle uint64 }
 
 type requestKey struct {

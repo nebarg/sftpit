@@ -17,9 +17,9 @@ import (
 	"github.com/nebarg/sftpit/internal/sftpproxy"
 )
 
-// Engine applies fault rules to the requests of one run. It starts with no
-// rules, and each rule counts the requests it matches from when Replace added
-// it. Its methods are safe for concurrent use.
+// Engine applies fault rules to clients' requests. It starts with no rules,
+// and each rule counts the requests it matches from when Replace added it.
+// Its methods are safe for concurrent use.
 type Engine struct {
 	logger *slog.Logger
 

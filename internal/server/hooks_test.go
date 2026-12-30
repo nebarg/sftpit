@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"io"
@@ -22,8 +22,8 @@ func TestFaultsAtConnectEndWithTheHandshake(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m, addr := startManager(t, Options{Server: sshfront.Config{HandshakeTimeout: 300 * time.Millisecond}})
-			withRules(t, m, connectRule(tt.action))
+			srv, addr := startServer(t, Options{SSH: sshfront.Config{HandshakeTimeout: 300 * time.Millisecond}})
+			withRules(t, srv, connectRule(tt.action))
 			raw, err := net.Dial("tcp", addr)
 			if err != nil {
 				t.Fatalf("Dial: %v", err)
@@ -41,8 +41,8 @@ func TestFaultsAtConnectEndWithTheHandshake(t *testing.T) {
 
 func TestShutdownDuringAFreezeIsNoFailure(t *testing.T) {
 	logs := make(messages, 64)
-	m, addr := startManager(t, Options{Logger: slog.New(logs)})
-	withRules(t, m, connectRule(sftpproxy.Freeze{Limit: time.Minute}))
+	srv, addr := startServer(t, Options{Logger: slog.New(logs)})
+	withRules(t, srv, connectRule(sftpproxy.Freeze{Limit: time.Minute}))
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
@@ -51,7 +51,7 @@ func TestShutdownDuringAFreezeIsNoFailure(t *testing.T) {
 	testutil.ReceiveUntil(t, logs, "injected fault")
 
 	closed := make(chan error, 1)
-	go func() { closed <- m.Close() }()
+	go func() { closed <- srv.Close() }()
 	if err := testutil.Receive(t, closed); err != nil {
 		t.Errorf("Close: %v", err)
 	}

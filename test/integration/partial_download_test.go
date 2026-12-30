@@ -54,7 +54,7 @@ func TestOpenSSHOnACutOffDownload(t *testing.T) {
 
 	for _, order := range []sftpproxy.ReplyOrder{sftpproxy.RequestOrder, sftpproxy.CompletionOrder} {
 		for _, tt := range results {
-			start := func(t *testing.T) *server {
+			start := func(t *testing.T) *testServer {
 				t.Helper()
 				srv := startServer(t, proxied, sftpproxy.Options{
 					Faults: faultsOf(func(r sftpproxy.Request) sftpproxy.Action {

@@ -352,8 +352,8 @@ func TestLines(t *testing.T) {
 	}
 }
 
-// BenchmarkLines builds the lines of as many events as a run keeps, as the
-// dashboard asks for them each second.
+// BenchmarkLines builds the lines of as many events as the server keeps, as
+// the dashboard asks for them each second.
 func BenchmarkLines(b *testing.B) {
 	evs := numbered(sessions(10000)...)
 	names := map[string]string{"deletes-fail-1": "Deletes fail"}

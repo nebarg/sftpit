@@ -1,4 +1,4 @@
-package runs
+package server
 
 import (
 	"os"
@@ -54,7 +54,7 @@ type endWithEOF struct{ ssh.Channel }
 func (c endWithEOF) Close() error { return c.CloseWrite() }
 
 func TestASessionTheClientEndsExitsWithStatusZero(t *testing.T) {
-	_, addr := startManager(t, Options{})
+	_, addr := startServer(t, Options{})
 	c, end := openSFTPSession(t, dialSSH(t, addr))
 	if c == nil {
 		t.Fatal("the session ended before SFTP started")
@@ -68,10 +68,10 @@ func TestASessionTheClientEndsExitsWithStatusZero(t *testing.T) {
 }
 
 func TestASessionThatFailsExitsWithStatusOne(t *testing.T) {
-	m, addr := startManager(t, Options{Server: sshfront.Config{Users: []sshfront.User{
+	srv, addr := startServer(t, Options{SSH: sshfront.Config{Users: []sshfront.User{
 		{Name: testUser, Password: testPassword, Home: "/", Root: "/home/" + testUser},
 	}}})
-	if err := os.RemoveAll(filepath.Join(m.FilesDir(), "home", testUser)); err != nil {
+	if err := os.RemoveAll(filepath.Join(srv.FilesDir(), "home", testUser)); err != nil {
 		t.Fatal(err)
 	}
 	_, end := openSFTPSession(t, dialSSH(t, addr))
