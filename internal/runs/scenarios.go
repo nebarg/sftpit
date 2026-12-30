@@ -17,7 +17,7 @@ type Scenario struct {
 
 // Scenarios returns every scenario, as config.Scenarios.List gives them,
 // with whether each is on in the current run. It does not wait for a reset
-// or a change of the run's rules.
+// or a change of the run's faults.
 func (m *Manager) Scenarios() ([]Scenario, error) {
 	m.scenarioFiles.Lock()
 	defer m.scenarioFiles.Unlock()
@@ -115,9 +115,9 @@ func (m *Manager) setScenarioFaults(current *activeRun, name string, specs []con
 		if err != nil {
 			return fmt.Errorf("runs: scenario %s: faults[%d]: %w", name, i, err)
 		}
-		next = append(next, newPlainFault(m.faultID(current, next, resolved.Name), resolved, rule, name))
+		next = append(next, newPlainFault(current.newFaultID(resolved.Name), resolved, rule, name))
 	}
-	if _, err := m.replaceFaults(current, next); err != nil {
+	if err := m.replaceFaults(current, next); err != nil {
 		return fmt.Errorf("runs: scenario %s: %w", name, err)
 	}
 	return nil

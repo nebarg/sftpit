@@ -121,8 +121,8 @@ func TestAnInvalidFaultIsRefusedWithWhatIsWrong(t *testing.T) {
 			t.Errorf("POST /api/faults %s = %d %v, want 400 and only %q", body, code, got, want)
 		}
 	}
-	if s := m.Status(); s.Revision != 1 || len(m.Faults()) != 0 {
-		t.Errorf("after refused faults, revision %d and faults %+v, want nothing changed", s.Revision, m.Faults())
+	if got := m.Faults(); len(got) != 0 {
+		t.Errorf("after refused faults, Faults = %+v, want none", got)
 	}
 }
 

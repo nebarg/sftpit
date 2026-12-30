@@ -103,8 +103,8 @@ func (r *proxyResult) wait(t *testing.T) error {
 
 // fakeConn stands in for the client's connection and the listener it came
 // in through, and records what faults do to them. Closing or resetting it,
-// or taking the listener down with every connection, closes the proxy's end
-// of the client pipe, as closing an SSH connection ends its channels.
+// or taking the listener down, closes the proxy's end of the client pipe, as
+// closing an SSH connection ends its channels.
 type fakeConn struct {
 	stream net.Conn
 
@@ -116,12 +116,8 @@ func (c *fakeConn) Close() error { c.record("close"); return c.stream.Close() }
 func (c *fakeConn) Reset() error { c.record("reset"); return c.stream.Close() }
 func (c *fakeConn) Freeze()      { c.record("freeze") }
 
-func (c *fakeConn) Down(d time.Duration, closeExisting bool) {
-	if !closeExisting {
-		c.record(fmt.Sprintf("down %v", d))
-		return
-	}
-	c.record(fmt.Sprintf("down %v, closing every connection", d))
+func (c *fakeConn) Down(d time.Duration) {
+	c.record(fmt.Sprintf("down %v", d))
 	c.stream.Close()
 }
 

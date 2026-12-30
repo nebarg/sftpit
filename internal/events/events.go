@@ -1,8 +1,7 @@
 // Package events records what happens in a run, numbered in the order it
-// happens, for the activity the API serves: the run's start, connections
-// and logins, each request and the reply its client got, the faults
-// injected and how their waits ended, random decisions and rule changes. A
-// Recorder keeps a run's latest events in memory, bounded.
+// happens, for the activity the API serves: connections and logins, each
+// request and the reply its client got, and the faults injected and how their
+// waits ended. A Recorder keeps a run's latest events in memory, bounded.
 package events
 
 import (
@@ -15,10 +14,6 @@ import (
 type Kind string
 
 const (
-	// RunStarted is the first event of every run, with its seed in Run,
-	// and the revision of the rules it starts with in Rules.
-	RunStarted Kind = "run_started"
-
 	// Connected is a connection the server accepted, before its handshake.
 	Connected Kind = "connected"
 
@@ -47,16 +42,6 @@ const (
 	// SessionEnded.
 	FaultEnded Kind = "fault_ended"
 
-	// Suppressed is a fault that its rule did not inject when its moment
-	// came, with its Reason: RuleRemoved or MaxTriggers.
-	Suppressed Kind = "suppressed"
-
-	// DecisionDrawn is a random decision a rule drew from the run's seed.
-	DecisionDrawn Kind = "decision"
-
-	// RulesChanged is a change of the run's rules, with their revision.
-	RulesChanged Kind = "rules_changed"
-
 	// UpstreamFailed is a session that the server sftpit passes through to
 	// refused or ended, with why in Error.
 	UpstreamFailed Kind = "upstream_failed"
@@ -72,7 +57,6 @@ const (
 	FailFault             FaultType = "fail"
 	CloseConnectionFault  FaultType = "close_connection"
 	FreezeConnectionFault FaultType = "freeze_connection"
-	CloseSubsystemFault   FaultType = "close_subsystem"
 	ListenerDownFault     FaultType = "listener_down"
 	HideFault             FaultType = "hide"
 	WrongSizeFault        FaultType = "wrong_size"
@@ -87,7 +71,7 @@ func (t FaultType) Waits() bool {
 	return t == DelayFault || t == StallFault || t == FreezeConnectionFault
 }
 
-// Reason says why a fault's wait ended or a fault was suppressed.
+// Reason says why a fault's wait ended.
 type Reason string
 
 const (
@@ -105,14 +89,6 @@ const (
 
 	// SessionEnded ends a wait whose session or connection ended first.
 	SessionEnded Reason = "session_ended"
-
-	// RuleRemoved suppresses a fault whose rule was removed before its
-	// moment came.
-	RuleRemoved Reason = "removed"
-
-	// MaxTriggers suppresses a fault whose rule had already fired as often
-	// as it may.
-	MaxTriggers Reason = "max_triggers"
 )
 
 // Closed says how a file handle ended.
@@ -178,8 +154,7 @@ type Event struct {
 	BackendReply string `json:"backend_reply,omitempty"`
 	Duration     Millis `json:"duration_ms,omitempty"`
 
-	// Rule is the rule whose fault or decision an event records, and Fault
-	// the fault.
+	// Rule is the rule whose fault an event records, and Fault the fault.
 	Rule  string `json:"rule,omitempty"`
 	Fault *Fault `json:"fault,omitempty"`
 
@@ -190,13 +165,10 @@ type Event struct {
 	// a session.
 	Error string `json:"error,omitempty"`
 
-	// Reason says why a fault's wait ended or a fault was suppressed.
+	// Reason says why a fault's wait ended.
 	Reason Reason `json:"reason,omitempty"`
 
-	Transfer *Totals   `json:"transfer,omitempty"`
-	Decision *Decision `json:"decision,omitempty"`
-	Run      *Run      `json:"run,omitempty"`
-	Rules    *Rules    `json:"rules,omitempty"`
+	Transfer *Totals `json:"transfer,omitempty"`
 }
 
 // Fault describes a fault: its Type, when it acts, and its settings, such as
@@ -226,34 +198,6 @@ type Totals struct {
 
 	// Faulted is set if a fault acted on the handle.
 	Faulted bool `json:"faulted,omitempty"`
-}
-
-// Decision is a random decision a rule drew for a request, a connection or
-// the run: Choice is what it decided, "probability" or the setting it drew
-// a value for, such as duration or cutoff, for the Ordinal'th request the
-// rule matched with the same user, path and operation. Draw is the value
-// the seed gave, from 0 up to 1. A probability gives Fired, and a range
-// gives Value.
-type Decision struct {
-	Operation   string   `json:"operation,omitempty"`
-	Ordinal     uint64   `json:"ordinal,omitempty"`
-	Choice      string   `json:"choice"`
-	Draw        float64  `json:"draw"`
-	Probability *float64 `json:"probability,omitempty"`
-	Fired       *bool    `json:"fired,omitempty"`
-	Value       string   `json:"value,omitempty"`
-}
-
-// Run describes a run as it starts: the seed of its random decisions.
-type Run struct {
-	Seed string `json:"seed"`
-}
-
-// Rules describes a change of a run's rules: their Revision, and the one
-// they replaced, if any.
-type Rules struct {
-	Revision uint64 `json:"revision"`
-	Previous uint64 `json:"previous,omitempty"`
 }
 
 // Millis is a duration written in JSON as milliseconds, to the microsecond.

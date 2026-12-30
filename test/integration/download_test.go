@@ -35,10 +35,6 @@ func TestOpenSSHDownloadsCorruptedFiles(t *testing.T) {
 			want:       data[:corruptAt],
 		},
 		{
-			corruption: sftpproxy.CorruptDownload{Corruption: sftpproxy.OmitRange, Offset: corruptAt, Length: 40_000},
-			want:       slices.Concat(data[:corruptAt], data[corruptAt+40_000:]),
-		},
-		{
 			corruption: sftpproxy.CorruptDownload{Corruption: sftpproxy.FlipBytes, Offset: corruptAt, Length: 64},
 			want:       flipped,
 		},

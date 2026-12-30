@@ -2,6 +2,8 @@ package runs
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"reflect"
@@ -13,7 +15,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/nebarg/sftpit/internal/config"
-	"github.com/nebarg/sftpit/internal/faults"
+	"github.com/nebarg/sftpit/internal/events"
 	"github.com/nebarg/sftpit/internal/sshfront"
 	"github.com/nebarg/sftpit/internal/testutil"
 )
@@ -111,32 +113,53 @@ func TestAFaultCanBeAddedSwitchedAndRemoved(t *testing.T) {
 
 func errOf(_ Fault, err error) error { return err }
 
-func TestFaultsKeepTheRunsOwnRules(t *testing.T) {
+func TestAnAddedFaultIsTriedAfterTheOthers(t *testing.T) {
 	m, addr := startManager(t, Options{})
-	if _, err := changeRules(m, 1, []faults.Rule{denyStats}); err != nil {
-		t.Fatalf("changeRules: %v", err)
-	}
 	c, _ := dialSFTP(t, addr)
-	if _, err := c.Stat("/"); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("a stat = %v, want deny-stats to refuse it", err)
+	mustCreate(t, c, "/a.csv")
+	for i, fault := range []config.Fault{
+		{Name: "Denied", Steps: []string{"remove"}, Do: "refuse", Error: "permission_denied"},
+		{Name: "Failed", Steps: []string{"remove"}, Do: "refuse", Error: "failure"},
+	} {
+		if _, err := m.AddFault(fault); err != nil {
+			t.Fatalf("AddFault: %v", err)
+		}
+		if err := c.Remove("/a.csv"); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("a delete with %d faults = %v, want the first to deny it", i+1, err)
+		}
 	}
+	var got []string
+	for _, f := range m.Faults() {
+		got = append(got, fmt.Sprintf("%s happened %d times", f.ID, f.Happened))
+	}
+	// Adding the second fault leaves the first's count as it was.
+	if want := []string{"denied-1 happened 2 times", "failed-2 happened 0 times"}; !slices.Equal(got, want) {
+		t.Errorf("the faults are %q, want %q", got, want)
+	}
+}
 
-	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
+func TestAnOutageAtOnceBeginsAsItsFaultIsSwitchedOn(t *testing.T) {
+	logs := make(messages, 64)
+	m := newManager(t, Options{Logger: slog.New(logs)})
+	added, err := m.AddFault(config.Fault{Name: "Outage", Do: "down", Seconds: new(60.0)})
+	if err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	set := m.Rules()
-	if ids := ruleIDs(set.Rules); !slices.Equal(ids, []string{"deny-stats", "deletes-fail-1"}) {
-		t.Errorf("the run's rules are %v, want its own, then the fault's", ids)
+	if s := m.Status(); added.Happened != 1 || s.State != StateDown {
+		t.Errorf("as the outage is added, it is %+v and the status %+v, want it to have happened and the server down", added, s)
 	}
-	if set.Counts["deny-stats"].Fired != 1 {
-		t.Errorf("deny-stats has fired %d times, want its count kept", set.Counts["deny-stats"].Fired)
+	testutil.ReceiveUntil(t, logs, "injected fault")
+	if got := m.Events().Events().Events; len(got) != 1 || got[0].Kind != events.FaultInjected || got[0].Rule != added.ID || got[0].Fault.Type != events.ListenerDownFault {
+		t.Errorf("events = %+v, want the outage of %s", got, added.ID)
 	}
 
-	if err := m.RemoveFaults(); err != nil {
-		t.Fatalf("RemoveFaults: %v", err)
+	for _, on := range []bool{false, true} {
+		if _, err := m.SwitchFault(added.ID, on); err != nil {
+			t.Fatalf("SwitchFault(%t): %v", on, err)
+		}
 	}
-	if set := m.Rules(); !slices.Equal(ruleIDs(set.Rules), []string{"deny-stats"}) {
-		t.Errorf("after RemoveFaults, the rules are %v, want only the run's own", ruleIDs(set.Rules))
+	if got := m.Events().Events().Events; len(got) != 2 {
+		t.Errorf("events = %+v, want a second outage once the fault is switched back on", got)
 	}
 }
 
@@ -147,8 +170,8 @@ func TestAFaultThatCannotWorkChangesNothing(t *testing.T) {
 	} else if !errors.Is(err, config.ErrInvalidFault) {
 		t.Errorf("AddFault for an unknown user = %v, want ErrInvalidFault", err)
 	}
-	if s := m.Status(); s.Revision != 1 || len(m.Faults()) != 0 {
-		t.Errorf("after a refused fault, revision %d and faults %+v, want nothing changed", s.Revision, m.Faults())
+	if got := m.Faults(); len(got) != 0 {
+		t.Errorf("after a refused fault, Faults = %+v, want none", got)
 	}
 	if f, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil || f.ID != "deletes-fail-1" {
 		t.Errorf("AddFault after a refused fault = %q, %v; want deletes-fail-1, its number not taken", f.ID, err)
@@ -160,7 +183,6 @@ func TestFaultsCannotChangeOnceTheManagerCloses(t *testing.T) {
 	if _, err := m.AddFault(config.Fault{Preset: "deletes_fail"}); err != nil {
 		t.Fatalf("AddFault: %v", err)
 	}
-	revision := m.Status().Revision
 	if err := m.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -181,8 +203,8 @@ func TestFaultsCannotChangeOnceTheManagerCloses(t *testing.T) {
 			t.Errorf("%s after Close = %v, want ErrServerClosed", name, err)
 		}
 	}
-	if got := m.Faults(); len(got) != 1 || !got[0].On || m.Status().Revision != revision {
-		t.Errorf("after Close, faults %+v at revision %d, want deletes-fail-1 on at revision %d", got, m.Status().Revision, revision)
+	if got := m.Faults(); len(got) != 1 || !got[0].On {
+		t.Errorf("after Close, Faults = %+v, want deletes-fail-1 on", got)
 	}
 }
 
@@ -289,21 +311,18 @@ func TestFaultsAndScenariosCanBeReadWhileAResetWaits(t *testing.T) {
 // whole or not at all, and the run's rules as of the same moment.
 func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 	m := newManager(t, Options{Scenarios: testScenarios(t)})
-	withRules(t, m, denyStats)
-	const scenario, rounds = "unreliable-moderate", 50
+	const scenario, rounds, refusedID = "unreliable-moderate", 50, "refused"
 	resolved, rule, err := config.Fault{Preset: "deletes_fail"}.Compile(m.opts.Server.Users)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	// refused adds a fault whose ID the run's own rule has, which the
-	// engine refuses.
+	// refused adds two faults with one ID, which the engine refuses.
 	refused := func() error {
 		m.resetting.Lock()
 		defer m.resetting.Unlock()
 		current := m.active()
-		f := newPlainFault(denyStats.ID, resolved, rule, "")
-		_, err := m.replaceFaults(current, append(slices.Clone(current.faults), f))
-		return err
+		f := newPlainFault(refusedID, resolved, rule, "")
+		return m.replaceFaults(current, append(slices.Clone(current.faults), f, f))
 	}
 
 	var writers sync.WaitGroup
@@ -334,7 +353,7 @@ func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 	writers.Go(func() {
 		for range rounds {
 			if err := refused(); err == nil {
-				t.Error("a fault with the ID of the run's own rule was added")
+				t.Error("two faults with one ID were added")
 			}
 		}
 	})
@@ -352,7 +371,7 @@ func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 			if n := len(slices.DeleteFunc(slices.Clone(list), func(f Fault) bool { return f.Scenario != scenario })); n != 0 && n != 4 {
 				t.Errorf("Faults has %d of the scenario's 4 faults: %+v", n, list)
 			}
-			if slices.ContainsFunc(list, func(f Fault) bool { return f.ID == denyStats.ID }) {
+			if slices.ContainsFunc(list, func(f Fault) bool { return f.ID == refusedID }) {
 				t.Errorf("Faults has the refused fault: %+v", list)
 			}
 			if _, err := m.Scenarios(); err != nil {
@@ -372,7 +391,7 @@ func TestReadersSeeOnlyWholeChangesOfTheFaults(t *testing.T) {
 			m.mu.Unlock()
 			for _, r := range set.Rules {
 				on := slices.ContainsFunc(list, func(f plainFault) bool { return f.id == r.ID && f.on })
-				if !on && r.ID != denyStats.ID {
+				if !on {
 					t.Errorf("rule %s is of no fault switched on: %+v", r.ID, list)
 				}
 			}
@@ -395,12 +414,4 @@ func mustCreate(t *testing.T, c *sftp.Client, name string) {
 		t.Fatalf("Create %s: %v", name, err)
 	}
 	f.Close()
-}
-
-func ruleIDs(rules []faults.Rule) []string {
-	ids := make([]string, len(rules))
-	for i, r := range rules {
-		ids[i] = r.ID
-	}
-	return ids
 }

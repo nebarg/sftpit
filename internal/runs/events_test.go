@@ -39,39 +39,25 @@ func TestEachRunRecordsItsEvents(t *testing.T) {
 	for _, e := range got {
 		kinds = append(kinds, e.Kind)
 	}
-	want := []events.Kind{events.RunStarted, events.RulesChanged, events.Connected, events.Authenticated, events.FaultInjected, events.Operation, events.Disconnected}
+	want := []events.Kind{events.Connected, events.Authenticated, events.FaultInjected, events.Operation, events.Disconnected}
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("events are %v, want %v", kinds, want)
 	}
-	started := got[0]
-	if r := started.Run; r == nil || r.Seed == "" || started.Rules == nil || started.Rules.Revision != 1 {
-		t.Errorf("run_started = %+v, want its seed and its first revision", started)
-	}
-	if r := got[1].Rules; r == nil || r.Revision != 2 || r.Previous != 1 {
-		t.Errorf("rules_changed = %+v, want revision 2, replacing 1", got[1])
-	}
-	id := got[2].Connection
-	for _, e := range got[3:] {
+	id := got[0].Connection
+	for _, e := range got[1:] {
 		if e.Connection != id || e.User != testUser {
 			t.Errorf("%s event of connection %d as %q, want %d as %q", e.Kind, e.Connection, e.User, id, testUser)
 		}
 	}
-	if op := got[5]; op.Request != "SSH_FXP_STAT" || op.Path != "/f" || op.Reply != "SSH_FX_PERMISSION_DENIED" || op.Rule != "deny" {
+	if op := got[3]; op.Request != "SSH_FXP_STAT" || op.Path != "/f" || op.Reply != "SSH_FX_PERMISSION_DENIED" || op.Rule != "deny" {
 		t.Errorf("operation = %+v, want the STAT denied by deny", op)
-	}
-
-	if _, err := changeRules(m, 2, nil); err != nil {
-		t.Fatalf("changeRules: %v", err)
-	}
-	if got := rec.Events().Events; got[len(got)-1].Kind != events.RulesChanged || got[len(got)-1].Rules.Revision != 3 {
-		t.Errorf("the last event is %+v, want rules_changed to revision 3", got[len(got)-1])
 	}
 
 	if _, err := m.Reset(t.Context()); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if e := m.Events().Events().Events; len(e) == 0 || e[0].Kind != events.RunStarted {
-		t.Errorf("the next run's events begin with %+v, want run_started", e)
+	if got := m.Events().Events().Events; len(got) != 0 {
+		t.Errorf("the next run begins with the events %+v, want none", got)
 	}
 }
 
@@ -97,18 +83,14 @@ func TestStatusCountsWaitsUntilTheyEnd(t *testing.T) {
 	}
 
 	// Without the freeze, a client can log in and stall.
-	if _, err := changeRules(m, 2, []faults.Rule{stuck}); err != nil {
-		t.Fatalf("changeRules: %v", err)
-	}
+	withRules(t, m, stuck)
 	c, _ := dialSFTP(t, addr)
 	go func() { _, _ = c.Stat("/") }()
 	awaitFired(t, m, "stuck", 1)
 	if s := m.Status(); s.Stalled != 1 || s.Frozen != 0 {
 		t.Errorf("status with a stall: %d stalled, %d frozen; want 1 and 0", s.Stalled, s.Frozen)
 	}
-	if _, err := changeRules(m, 3, nil); err != nil {
-		t.Fatalf("changeRules: %v", err)
-	}
+	withRules(t, m)
 	deadline := time.Now().Add(waitTimeout)
 	for !slices.ContainsFunc(rec.Events().Events, func(e events.Event) bool {
 		return e.Kind == events.FaultEnded && e.Rule == stuck.ID && e.Reason == "canceled"
@@ -221,9 +203,7 @@ func TestReleaseStallsReturnsOnceTheStatusNoLongerCountsWhatItReleased(t *testin
 		t.Errorf("status right after releasing a freeze: %d frozen, want 0", s.Frozen)
 	}
 
-	if _, err := changeRules(m, 2, []faults.Rule{stuck}); err != nil {
-		t.Fatalf("changeRules: %v", err)
-	}
+	withRules(t, m, stuck)
 	c, _ := dialSFTP(t, addr)
 	go func() { _, _ = c.Stat("/") }()
 	awaitFired(t, m, "stuck", 1)

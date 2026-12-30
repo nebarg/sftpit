@@ -50,7 +50,7 @@ func TestPauseEndsAnOutage(t *testing.T) {
 		Logger:  slog.New(logs),
 	})
 	awaitServing(t, addr)
-	srv.Down(time.Minute, false)
+	srv.Down(time.Minute)
 
 	if err := srv.Pause(t.Context()); err != nil {
 		t.Fatalf("Pause: %v", err)
@@ -76,7 +76,7 @@ func TestAnOutageCanBeginOnceAPauseHasReturned(t *testing.T) {
 	if err := srv.Pause(t.Context()); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	srv.Down(300*time.Millisecond, false)
+	srv.Down(300 * time.Millisecond)
 	if _, down := srv.Outage(); !down {
 		t.Fatal("Down after Pause left the server up")
 	}
@@ -98,7 +98,7 @@ func TestDownDoesNothingWhilePauseEndsTheConnections(t *testing.T) {
 		Handler: func(ctx context.Context, conn *sshfront.Conn, _ io.ReadWriteCloser) error {
 			conns <- conn
 			<-ctx.Done()
-			conn.Server().Down(time.Minute, false)
+			conn.Server().Down(time.Minute)
 			return nil
 		},
 	})

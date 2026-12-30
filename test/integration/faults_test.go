@@ -52,7 +52,7 @@ func TestOpenSSHRenameFaults(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			srv := startServer(t, proxied, sftpproxy.Options{Faults: faultsOf(func(r sftpproxy.Request) sftpproxy.Action {
-				if r.Target == "/in/orders.csv" {
+				if _, ok := r.Packet.(*sftpwire.PosixRename); ok {
 					return tt.action
 				}
 				return nil

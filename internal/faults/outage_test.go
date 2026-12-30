@@ -1,81 +1,77 @@
 package faults_test
 
 import (
+	"bytes"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/nebarg/sftpit/internal/faults"
-	"github.com/nebarg/sftpit/internal/sftpproxy"
 	"github.com/nebarg/sftpit/internal/sftpwire"
 )
 
-func TestAListenerDownAtAMomentOfTheRunIsTimedOnceForTheRun(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		e := newEngine(t, faults.Rule{ID: "outage", Trigger: &faults.Trigger{Anchor: faults.Run, At: at(10 * time.Second)}, Duration: someSeconds, Action: drawnOutage})
-
-		if got := e.Session(faults.Client{User: "test", Connection: 1, Authenticated: start}).Timers(); len(got) != 0 {
-			t.Errorf("a session's timers = %+v, want none: the run takes the listener down", got)
-		}
-		timers := e.Timers()
-		if len(timers) != 1 {
-			t.Fatalf("Timers = %+v, want one", timers)
-		}
-		down, ok := timers[0].Action.(sftpproxy.ListenerDown)
-		if !timers[0].At.Equal(start.Add(10*time.Second)) || !ok || !down.CloseExisting || down.Duration < time.Second || down.Duration > time.Minute {
-			t.Errorf("timer = %+v, want a ListenerDown closing every connection 10s into the run, for 1s to 1m", timers[0])
-		}
-		if !timers[0].Reserve() {
-			t.Error("Reserve declined the outage")
-		}
-		if got := e.Rules().Counts["outage"]; got != (faults.Counts{Matched: 1, Selected: 1, Fired: 1}) {
-			t.Errorf("counts = %+v, want the run's outage selected and fired once", got)
-		}
-	})
-}
-
-func TestAListenerDownDrawsItsDurationForEachConnectionAndTransfer(t *testing.T) {
-	byConnection := newEngine(t, faults.Rule{ID: "outage", Trigger: &faults.Trigger{Anchor: faults.Connection, At: at(time.Second)}, Duration: someSeconds, Action: drawnOutage})
-	durationOf := func(timers []sftpproxy.Timer) time.Duration {
-		t.Helper()
-		if len(timers) != 1 {
-			t.Fatalf("timers = %+v, want one", timers)
-		}
-		return timers[0].Action.(sftpproxy.ListenerDown).Duration
+func TestAnOutageAtOnceBeginsAsItsRuleIsAdded(t *testing.T) {
+	var logs bytes.Buffer
+	atOnce := faults.Rule{ID: "outage", MaxTriggers: 1, AtOnce: true, Action: outage}
+	atRename := faults.Rule{ID: "at-rename", Match: faults.Match{Operations: ops(faults.Rename)}, Action: outage}
+	e := newLoggedEngine(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	want := []faults.Outage{{Rule: "outage", Down: outage}}
+	if got := replace(t, e, atRename, atOnce); !slices.Equal(got, want) {
+		t.Errorf("adding the rules began %+v, want %+v", got, want)
 	}
-	first := durationOf(byConnection.Session(faults.Client{User: "test", Connection: 1}).Timers())
-	again := durationOf(byConnection.Session(faults.Client{User: "test", Connection: 1}).Timers())
-	other := durationOf(byConnection.Session(faults.Client{User: "test", Connection: 2}).Timers())
-	if first != again || first == other || first < time.Second || first > time.Minute {
-		t.Errorf("outages of %v and %v on connection 1, and %v on connection 2, want one draw from 1s to 1m per connection", first, again, other)
+	if got := e.Rules().Counts["outage"]; got != (faults.Counts{Matched: 1, Selected: 1, Fired: 1}) {
+		t.Errorf("counts = %+v, want the outage fired once", got)
+	}
+	if want := `level=INFO msg="rule fired" rule=outage`; strings.Count(logs.String(), want) != 1 {
+		t.Errorf("logs lack one of %s:\n%s", want, logs.String())
 	}
 
-	byTransfer := newEngine(t, faults.Rule{ID: "outage", Match: faults.Match{Operations: ops(faults.Write)}, Trigger: &faults.Trigger{Anchor: faults.Transfer, At: at(time.Second)}, Duration: someSeconds, Action: drawnOutage})
-	decide := session(byTransfer, "test", "")
-	timed, ok := decide(openFor("/f", sftpwire.OpenWrite)).(sftpproxy.Timed)
-	if !ok {
-		t.Fatalf("the open got %#v, want a Timed", timed)
+	// A rule that carries on does not begin its outage again, but one that
+	// is changed, or removed and added back, does.
+	if got := replace(t, e, atOnce); len(got) != 0 {
+		t.Errorf("keeping the rule began %+v, want nothing", got)
 	}
-	if down := timed.Action.(sftpproxy.ListenerDown); timed.After != time.Second || down.Duration < time.Second || down.Duration > time.Minute {
-		t.Errorf("the open got %+v, want an outage a second after it, for 1s to 1m", timed)
+	atOnce.MaxTriggers = 0
+	if got := replace(t, e, atOnce); !slices.Equal(got, want) {
+		t.Errorf("changing the rule began %+v, want %+v", got, want)
+	}
+	replace(t, e)
+	if got := replace(t, e, atOnce); !slices.Equal(got, want) {
+		t.Errorf("adding the rule back began %+v, want %+v", got, want)
+	}
+	if got := e.Decide("test", on(&sftpwire.Stat{}, "/f")).Action; got != nil {
+		t.Errorf("a stat got %#v, want nothing from an outage at once", got)
 	}
 }
 
 func TestAListenerDownAtLogin(t *testing.T) {
 	e := newEngine(t, faults.Rule{ID: "outage", MaxTriggers: 1, Match: faults.Match{Operations: ops(faults.Authenticate)}, Action: outage})
-	if got := e.Authenticate(faults.Client{User: "test"}).Action; got != outage {
+	if got := e.Authenticate("test").Action; got != outage {
 		t.Errorf("the first login got %#v, want %#v", got, outage)
 	}
-	if got := e.Authenticate(faults.Client{User: "test"}).Action; got != nil {
+	if got := e.Authenticate("test").Action; got != nil {
 		t.Errorf("the second login got %#v, want nothing once max_triggers is used up", got)
 	}
 }
 
-func TestARunWideOutageMatchesNoUser(t *testing.T) {
-	_, err := faults.New([]faults.Rule{{ID: "r", Match: faults.Match{User: "test"}, Trigger: &faults.Trigger{Anchor: faults.Run, At: at(time.Second)}, Action: outage}}, testSeed, faults.Options{})
-	if want := "a listener_down at a moment of the run takes the listener down for everyone, so it matches no user or key"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("New = %v, want an error about %q", err, want)
+func TestOnlyAnUnconditionalOutageActsAtOnce(t *testing.T) {
+	for name, rule := range map[string]faults.Rule{
+		"operations":    {Match: stat, Action: outage},
+		"a user":        {Match: faults.Match{User: "test"}, Action: outage},
+		"a path":        {Match: faults.Match{Path: faults.Location{Kind: faults.Under, Pattern: "/in"}}, Action: outage},
+		"a number":      {Match: faults.Match{Only: 2}, Action: outage},
+		"a time":        {For: time.Minute, Action: outage},
+		"a probability": {Probability: new(0.5), Action: outage},
+	} {
+		rule.AtOnce = true
+		if err := rule.Check(); err == nil || !strings.Contains(err.Error(), "it takes no conditions") {
+			t.Errorf("Check of an outage at once with %s = %v, want it refused", name, err)
+		}
+	}
+	err := faults.Rule{AtOnce: true, Action: hangUp}.Check()
+	if want := "only a listener_down acts at once, not sftpproxy.Drop"; err == nil || err.Error() != want {
+		t.Errorf("Check of a drop at once = %v, want %q", err, want)
 	}
 }

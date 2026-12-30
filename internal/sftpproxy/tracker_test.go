@@ -197,20 +197,6 @@ func TestCompleteAcceptsFittingReplies(t *testing.T) {
 	}
 }
 
-// TestWatchCloseIgnoresAHandleAlreadyClosed checks the handle of a CLOSE
-// that a client sends before it has seen the reply that opened the handle.
-func TestWatchCloseIgnoresAHandleAlreadyClosed(t *testing.T) {
-	tr := newTracker("/", nil)
-	open := forward(t, tr, 1, &sftpwire.Open{Path: "/a"})
-	if _, err := tr.complete(open.proxyID, &sftpwire.HandleReply{Handle: "h"}); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
-	forward(t, tr, 2, &sftpwire.Close{Handle: "h"})
-	if h, closing := tr.watchClose("h"); h != nil || closing != nil {
-		t.Errorf("watchClose of a closed handle = %v, %v; want nil, nil", h, closing)
-	}
-}
-
 func TestCompleteRejectsUnknownRequestAndOpenHandle(t *testing.T) {
 	tr := newTracker("/", nil)
 	if _, err := tr.complete(99, &sftpwire.StatusReply{}); err == nil || !strings.Contains(err.Error(), "unknown request 99") {

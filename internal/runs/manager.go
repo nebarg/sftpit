@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path"
-	"strconv"
 	"sync"
 	"time"
 
@@ -87,7 +86,7 @@ type Manager struct {
 	srv       *sshfront.Server
 
 	// resetting serialises each reset, each change of the current run's
-	// rules or faults, so that none arms timers on a run that a reset is
+	// faults, so that none takes the server down for a run that a reset is
 	// ending, and Close. It is held for the whole of a reset, so nothing
 	// that only reads takes it. It guards activeRun.lastFault, and closed,
 	// which Close sets so that nothing starts or changes a run after it.
@@ -124,9 +123,6 @@ type activeRun struct {
 	events  *events.Recorder
 	handler sshfront.Handler
 	hooks   sshfront.Hooks
-
-	// timers take the listener down at the moments of the run's rules.
-	timers *runTimers
 
 	// faults are the faults added to the run in plain terms, in the order
 	// added. A change replaces the slice, never its elements, since readers
@@ -200,7 +196,6 @@ func (m *Manager) Close() error {
 	m.resetting.Lock()
 	defer m.resetting.Unlock()
 	m.closed = true
-	m.current.timers.stop()
 	if closeErr := m.current.closeFiles(); closeErr != nil {
 		err = errors.Join(err, fmt.Errorf("runs: close the run's files: %w", closeErr))
 	}
@@ -209,16 +204,15 @@ func (m *Manager) Close() error {
 
 // Reset ends the current run and starts the next, with no faults. It first
 // closes admission and ends every connection, as sshfront.Server.Pause
-// does, along with the run's timers, and waits until every session has
-// finished, so that no client of the run can still change its files, or
-// until ctx is done. The workspace's files are then deleted and restored
-// from the seed snapshot, unless the runs serve Options.FilesDir, which
-// they leave as it is. Reset returns the status of the run it started, as Status gives
-// it, before another reset can start. If anything fails once admission is
-// closed, admission stays closed and Status reports the run unavailable until
-// a reset succeeds. A reset that begins after Close has been called, or that
-// is still waiting for sessions when it is called, fails with an error
-// wrapping sshfront.ErrServerClosed.
+// does, and waits until every session has finished, so that no client of the
+// run can still change its files, or until ctx is done. The workspace's files
+// are then deleted and restored from the seed snapshot, unless the runs serve
+// Options.FilesDir, which they leave as it is. Reset returns the status of
+// the run it started, as Status gives it, before another reset can start. If
+// anything fails once admission is closed, admission stays closed and Status
+// reports the run unavailable until a reset succeeds. A reset that begins
+// after Close has been called, or that is still waiting for sessions when it
+// is called, fails with an error wrapping sshfront.ErrServerClosed.
 func (m *Manager) Reset(ctx context.Context) (Status, error) {
 	m.resetting.Lock()
 	defer m.resetting.Unlock()
@@ -230,7 +224,7 @@ func (m *Manager) Reset(ctx context.Context) (Status, error) {
 	m.mu.Lock()
 	m.inReset = true
 	m.mu.Unlock()
-	next, err := m.restart(ctx, current)
+	next, err := m.restart(ctx)
 	m.mu.Lock()
 	m.inReset = false
 	if err != nil {
@@ -260,35 +254,6 @@ func (m *Manager) Rules() faults.RuleSet {
 	return m.active().rules.Rules()
 }
 
-// replaceRules replaces the rules of current, the current run, with rules,
-// as faults.Engine.Replace does if revision is still the current revision,
-// and its faults with list, and returns the new rules. It fails with
-// faults.ErrStaleRevision for another revision, and whenever it fails it
-// leaves the rules and the faults as they were. The run takes the listener
-// down at the moments of the rules that start afresh, as it does at those
-// of the rules it started with. The caller holds resetting.
-func (m *Manager) replaceRules(current *activeRun, revision uint64, rules []faults.Rule, list []plainFault) (faults.RuleSet, error) {
-	m.mu.Lock()
-	timers, err := current.rules.Replace(revision, rules)
-	if err == nil {
-		current.faults = list
-		if current.faultNames == nil {
-			current.faultNames = make(map[string]string)
-		}
-		for _, f := range list {
-			current.faultNames[f.id] = f.spec.Name
-		}
-	}
-	m.mu.Unlock()
-	if err != nil {
-		return faults.RuleSet{}, err
-	}
-	current.timers.arm(timers)
-	set := current.rules.Rules()
-	current.events.Record(events.Event{Kind: events.RulesChanged, Rules: &events.Rules{Revision: set.Revision, Previous: revision}})
-	return set, nil
-}
-
 // releaseWait is the longest ReleaseStalls waits for what it released.
 const releaseWait = time.Second
 
@@ -312,11 +277,10 @@ func (m *Manager) Events() *events.Recorder {
 	return m.active().events
 }
 
-// restart ends current's timers and connections, and begins the next run
-// once every session of current has finished, with the workspace's files
-// deleted if it serves them.
-func (m *Manager) restart(ctx context.Context, current *activeRun) (*activeRun, error) {
-	current.timers.stop()
+// restart ends the current run's connections, and begins the next run once
+// every session has finished, with the workspace's files deleted if it serves
+// them.
+func (m *Manager) restart(ctx context.Context) (*activeRun, error) {
 	if err := m.srv.Pause(ctx); err != nil {
 		return nil, fmt.Errorf("runs: wait for the run's sessions to finish: %w", err)
 	}
@@ -349,10 +313,6 @@ type Status struct {
 	Started time.Time
 	State   State
 
-	// Revision is the revision of the run's rules, as faults.Engine.Revision
-	// numbers them.
-	Revision uint64
-
 	// DownUntil is when an outage ends, in StateDown.
 	DownUntil time.Time
 
@@ -367,7 +327,7 @@ type Status struct {
 // Status describes the current run.
 func (m *Manager) Status() Status {
 	m.mu.Lock()
-	s := Status{Started: m.current.started, State: StateUp, Revision: m.current.rules.Revision()}
+	s := Status{Started: m.current.started, State: StateUp}
 	s.Stalled, s.Frozen = m.current.events.Waiting(events.StallFault), m.current.events.Waiting(events.FreezeConnectionFault)
 	switch {
 	case m.inReset:
@@ -387,24 +347,28 @@ func (m *Manager) Status() Status {
 // begin starts a run, with no faults, passing sessions through to
 // Options.Upstream if it is set, or else serving files with the seed
 // snapshot restored into the workspace's files if it serves them, and a
-// home directory for each user and the folders made in it. Each run draws a
-// fresh seed for its random decisions.
+// home directory for each user and the folders made in it.
 func (m *Manager) begin() (*activeRun, error) {
-	started, seed := time.Now().UTC(), faults.RandomSeed()
+	started := time.Now().UTC()
 	rec := events.NewRecorder(started, maxEvents)
-	rules, err := faults.New(nil, seed, faults.Options{Logger: m.logger, Record: rec.Record})
-	if err != nil {
-		return nil, err
+	rules := faults.New(m.logger)
+	run := &activeRun{
+		started:    started,
+		rules:      rules,
+		events:     rec,
+		hooks:      connectionHooks(rules, m.logger, rec.Record),
+		faultNames: make(map[string]string),
 	}
-	run := &activeRun{started: started, rules: rules, events: rec, hooks: connectionHooks(rules, m.logger, rec.Record), timers: newRunTimers(m.srv, m.logger, rec.Record)}
 	var open Opener
 	if m.opts.Upstream != nil {
 		open = upstreamOpener(m.opts.Upstream, rec.Record)
-	} else if run.root, open, err = m.prepareFiles(); err != nil {
-		return nil, err
+	} else {
+		var err error
+		if run.root, open, err = m.prepareFiles(); err != nil {
+			return nil, err
+		}
 	}
 	run.handler = Handler(open, rules, m.opts.Policy, sftpproxy.Options{ReplyOrder: m.opts.ReplyOrder, Logger: m.logger, Record: rec.Record})
-	rec.Record(events.Event{Kind: events.RunStarted, Run: &events.Run{Seed: strconv.FormatUint(uint64(seed), 10)}, Rules: &events.Rules{Revision: rules.Revision()}})
 	return run, nil
 }
 

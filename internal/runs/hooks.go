@@ -3,10 +3,8 @@ package runs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/nebarg/sftpit/internal/events"
@@ -28,7 +26,7 @@ func connectionHooks(rules *faults.Engine, logger *slog.Logger, record func(even
 		Connect: func(ctx context.Context, conn *sshfront.Conn) {
 			logger.Info("connected", "conn", conn.ID(), "remote", conn.RemoteAddr())
 			record(events.Event{Kind: events.Connected, Connection: conn.ID(), Remote: conn.RemoteAddr().String()})
-			inject(ctx, logger, record, rules, conn, faults.Connect, rules.Connect(faults.Client{Connection: conn.ID()}))
+			inject(ctx, logger, record, rules, conn, faults.Connect, rules.Connect())
 		},
 		Authenticate: func(ctx context.Context, conn *sshfront.Conn) {
 			attrs := []any{"conn", conn.ID(), "user", conn.User()}
@@ -37,8 +35,7 @@ func connectionHooks(rules *faults.Engine, logger *slog.Logger, record func(even
 			}
 			logger.Info("logged in", attrs...)
 			record(events.Event{Kind: events.Authenticated, Connection: conn.ID(), User: conn.User(), KeyFingerprint: conn.KeyFingerprint(), Client: conn.ClientVersion()})
-			client := faults.Client{User: conn.User(), KeyFingerprint: conn.KeyFingerprint(), Connection: conn.ID()}
-			inject(ctx, logger, record, rules, conn, faults.Authenticate, rules.Authenticate(client))
+			inject(ctx, logger, record, rules, conn, faults.Authenticate, rules.Authenticate(conn.User()))
 		},
 		Disconnect: func(conn *sshfront.Conn) {
 			attrs := []any{"conn", conn.ID()}
@@ -91,86 +88,13 @@ func inject(ctx context.Context, logger *slog.Logger, record func(events.Event),
 		ended(wait(ctx, a.Limit, a.Release, released, events.AtLimit))
 		err = conn.Close()
 	case sftpproxy.ListenerDown:
-		conn.Server().Down(a.Duration, a.CloseExisting)
+		conn.Server().Down(a.Duration)
 	}
 	// A connection that is already closed, by the server shutting down for
 	// one, needs closing no more.
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		logger.Warn("injecting a fault failed", append(attrs, "err", err)...)
 	}
-}
-
-// runTimers takes a server down at the moments of a run's timers, the
-// ListenerDowns of its rules, whatever the run's sessions are doing then,
-// until stop is called. It keeps only the timers still to fire. Its methods
-// are safe for concurrent use.
-type runTimers struct {
-	srv    *sshfront.Server
-	logger *slog.Logger
-	record func(events.Event)
-
-	mu      sync.Mutex
-	stopped bool
-	pending map[*time.Timer]struct{}
-}
-
-// newRunTimers returns timers that take srv down, logging each outage to
-// logger and recording it with record.
-func newRunTimers(srv *sshfront.Server, logger *slog.Logger, record func(events.Event)) *runTimers {
-	return &runTimers{srv: srv, logger: logger, record: record, pending: make(map[*time.Timer]struct{})}
-}
-
-// arm takes the server down at the moments of timers. A moment that has
-// already come, such as the start of the run, takes it down before arm
-// returns. Once stop has been called, arm does nothing.
-func (r *runTimers) arm(timers []sftpproxy.Timer) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.stopped {
-		return
-	}
-	for _, t := range timers {
-		down, ok := t.Action.(sftpproxy.ListenerDown)
-		switch {
-		case !ok:
-			r.logger.Error("a run's timer is not a listener_down; skipping it", "rule", t.Rule, "action", fmt.Sprintf("%T", t.Action))
-		case time.Until(t.At) > 0:
-			var timer *time.Timer
-			timer = time.AfterFunc(time.Until(t.At), func() {
-				r.mu.Lock()
-				defer r.mu.Unlock()
-				delete(r.pending, timer)
-				r.fire(t, down)
-			})
-			r.pending[timer] = struct{}{}
-		default:
-			r.fire(t, down)
-		}
-	}
-}
-
-// fire takes the server down as t says, unless the timers have stopped or
-// t's rule declines. r.mu must be held.
-func (r *runTimers) fire(t sftpproxy.Timer, down sftpproxy.ListenerDown) {
-	if r.stopped || (t.Reserve != nil && !t.Reserve()) {
-		return
-	}
-	described := sftpproxy.Describe(down, "timer")
-	r.logger.Info("injected fault", described.Attrs()...)
-	r.record(events.Event{Kind: events.FaultInjected, Rule: t.Rule, Fault: described.Fault()})
-	r.srv.Down(down.Duration, down.CloseExisting)
-}
-
-// stop stops the timers still to fire. Once it has returned, no outage
-// begins.
-func (r *runTimers) stop() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stopped = true
-	for timer := range r.pending {
-		timer.Stop()
-	}
-	clear(r.pending)
 }
 
 // wait waits for d, or until ctx is done or release or stalls is closed,

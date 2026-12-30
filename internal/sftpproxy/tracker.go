@@ -38,8 +38,8 @@ type request struct {
 	action   Action
 
 	// rule is the rule that chose the request's fault: its action, or for
-	// an OPEN, the transfer fault or timed fault its handle will have, or
-	// for a request through such a handle, that fault.
+	// an OPEN, the transfer fault its handle will have, or for a request
+	// through such a handle, that fault.
 	rule string
 
 	// received is when the request arrived, and injected is set once a
@@ -98,15 +98,8 @@ type request struct {
 	// flips bytes in.
 	flip bool
 
-	// split is set for a READ that crosses an omitted range, and for the
-	// second backend read it becomes.
-	split *split
-
 	// wrongSize is the size to misreport in the reply.
 	wrongSize *WrongSize
-
-	// timed is the fault, for an OPEN, that its handle takes after a time.
-	timed *Timed
 
 	reply slot
 
@@ -150,9 +143,6 @@ type handle struct {
 	// faulted is set once a fault has acted on the OPEN that returned the
 	// handle or on a request through it.
 	faulted bool
-
-	// closing, if set, is closed when the handle's CLOSE is sent.
-	closing chan struct{}
 
 	// totals sum what the backend read or stored through a file handle.
 	totals events.Totals
@@ -249,20 +239,6 @@ func (t *tracker) use(req *request, id string) {
 	}
 }
 
-// watchClose returns the open handle id and a channel that is closed when
-// the handle's CLOSE is sent, or nil if its CLOSE has been sent already: a
-// client can close a handle before it has seen the reply that opened it.
-func (t *tracker) watchClose(id string) (*handle, <-chan struct{}) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	h := t.handles[id]
-	if h == nil {
-		return nil, nil
-	}
-	h.closing = make(chan struct{})
-	return h, h.closing
-}
-
 // fault records that a fault acts on req, which marks the handle it uses as
 // faulted.
 func (t *tracker) fault(req *request) {
@@ -274,26 +250,17 @@ func (t *tracker) fault(req *request) {
 	req.handle.faulted = true
 }
 
-// register records req as pending under a new proxy request ID, and the
-// second backend read of a split READ under another, just before they are
-// forwarded. A request the proxy answers itself is never registered,
-// so it leaves no trace: a CLOSE that fails before the backend sees it keeps
-// its handle known, as the backend still has it open.
+// register records req as pending under a new proxy request ID, just before
+// it is forwarded. A request the proxy answers itself is never registered, so
+// it leaves no trace: a CLOSE that fails before the backend sees it keeps its
+// handle known, as the backend still has it open.
 func (t *tracker) register(req *request) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	req.proxyID = t.newID()
 	t.pending[req.proxyID] = req
-	if req.split != nil {
-		rest := req.split.rest
-		rest.proxyID = t.newID()
-		t.pending[rest.proxyID] = rest
-	}
 	if c, ok := req.packet.(*sftpwire.Close); ok {
-		if h := t.handles[c.Handle]; h != nil && h.closing != nil {
-			close(h.closing)
-		}
 		// The draft makes a handle invalid as soon as CLOSE is sent, even if
 		// the close then fails.
 		delete(t.handles, c.Handle)

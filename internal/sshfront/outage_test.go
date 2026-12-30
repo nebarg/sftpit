@@ -2,7 +2,6 @@ package sshfront_test
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -26,7 +25,7 @@ func TestDownRefusesConnectionsUntilItEnds(t *testing.T) {
 	awaitServing(t, addr)
 
 	start := time.Now()
-	srv.Down(300*time.Millisecond, false)
+	srv.Down(300 * time.Millisecond)
 	if raw, err := net.Dial("tcp", addr); !errors.Is(err, syscall.ECONNREFUSED) {
 		if err == nil {
 			raw.Close()
@@ -41,30 +40,15 @@ func TestDownRefusesConnectionsUntilItEnds(t *testing.T) {
 	openSFTP(t, client, conns)
 }
 
-func TestDownClosesExistingConnectionsIfAsked(t *testing.T) {
-	for _, closeExisting := range []bool{false, true} {
-		t.Run(fmt.Sprintf("closeExisting=%v", closeExisting), func(t *testing.T) {
-			handler, conns, returned := connPublisher()
-			addr, srv := startServer(t, sshfront.Config{Handler: handler})
-			client := mustDial(t, addr, "test", ssh.Password(testPassword))
-			openSFTP(t, client, conns)
+func TestDownClosesExistingConnections(t *testing.T) {
+	handler, conns, returned := connPublisher()
+	addr, srv := startServer(t, sshfront.Config{Handler: handler})
+	client := mustDial(t, addr, "test", ssh.Password(testPassword))
+	openSFTP(t, client, conns)
 
-			srv.Down(time.Minute, closeExisting)
-			select {
-			case err := <-waitForClient(client):
-				if !closeExisting {
-					t.Errorf("without close_existing, the outage closed an existing connection: %v", err)
-				}
-			case <-time.After(200 * time.Millisecond):
-				if closeExisting {
-					t.Error("with close_existing, an existing connection outlasted the outage's start")
-				}
-			}
-			if closeExisting {
-				testutil.Receive(t, returned)
-			}
-		})
-	}
+	srv.Down(time.Minute)
+	_ = testutil.Receive(t, waitForClient(client))
+	testutil.Receive(t, returned)
 }
 
 func TestDownExtendsAnOutageThatWouldEndSooner(t *testing.T) {
@@ -74,9 +58,9 @@ func TestDownExtendsAnOutageThatWouldEndSooner(t *testing.T) {
 	})
 
 	start := time.Now()
-	srv.Down(200*time.Millisecond, false)
-	srv.Down(600*time.Millisecond, false)
-	srv.Down(100*time.Millisecond, false)
+	srv.Down(200 * time.Millisecond)
+	srv.Down(600 * time.Millisecond)
+	srv.Down(100 * time.Millisecond)
 	testutil.ReceiveUntil(t, logs, listeningAgain)
 	if took := time.Since(start); took < 600*time.Millisecond {
 		t.Errorf("the outage lasted %v, want the longest one asked for, 600ms", took)
@@ -85,7 +69,7 @@ func TestDownExtendsAnOutageThatWouldEndSooner(t *testing.T) {
 
 func TestCloseEndsAnOutage(t *testing.T) {
 	_, srv := startServer(t, sshfront.Config{})
-	srv.Down(time.Minute, false)
+	srv.Down(time.Minute)
 
 	closed := make(chan error, 1)
 	go func() { closed <- srv.Close() }()
@@ -103,7 +87,7 @@ func TestServeListensAgainOnceItCan(t *testing.T) {
 	})
 	awaitServing(t, addr)
 
-	srv.Down(100*time.Millisecond, false)
+	srv.Down(100 * time.Millisecond)
 	squatter, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatalf("Listen during the outage: %v", err)
@@ -129,7 +113,7 @@ func TestAConnectionAcceptedAsAnOutageBeginsIsClosed(t *testing.T) {
 	defer raw.Close()
 	testutil.Receive(t, held.accepted)
 
-	srv.Down(time.Minute, false)
+	srv.Down(time.Minute)
 	close(held.release)
 	if err := raw.SetDeadline(time.Now().Add(waitTimeout)); err != nil {
 		t.Fatalf("SetDeadline: %v", err)

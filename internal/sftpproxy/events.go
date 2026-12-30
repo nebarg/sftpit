@@ -16,16 +16,9 @@ type injection struct {
 	fault                 Description
 }
 
-// attrs returns in as the attributes of a log record. A fault for a moment
-// has no request, and a path only if it is a transfer's.
+// attrs returns in as the attributes of a log record.
 func (in injection) attrs() []any {
-	var attrs []any
-	if in.request != "" {
-		attrs = append(attrs, "request", in.request)
-	}
-	if in.request != "" || in.path != "" {
-		attrs = append(attrs, "path", in.path)
-	}
+	attrs := []any{"request", in.request, "path", in.path}
 	if in.target != "" {
 		attrs = append(attrs, "target", in.target)
 	}
@@ -49,9 +42,15 @@ func (s *session) injected(req *request, level slog.Level, in injection) {
 	if level < slog.LevelInfo || s.record == nil {
 		return
 	}
-	e := events.Event{Kind: events.FaultInjected, Request: in.request, Path: in.path, Target: in.target, Rule: req.rule, Fault: in.fault.Fault()}
-	if req.packet != nil {
-		e.RequestID, e.Handle = new(req.clientID), req.handleNumber()
+	e := events.Event{
+		Kind:      events.FaultInjected,
+		Request:   in.request,
+		RequestID: new(req.clientID),
+		Path:      in.path,
+		Target:    in.target,
+		Handle:    req.handleNumber(),
+		Rule:      req.rule,
+		Fault:     in.fault.Fault(),
 	}
 	if open, ok := req.packet.(*sftpwire.Open); ok {
 		e.Mode = mode(open.Flags)
@@ -84,11 +83,16 @@ func (s *session) ended(req *request, reason events.Reason) {
 	if !waiting || s.record == nil {
 		return
 	}
-	e := events.Event{Kind: events.FaultEnded, Rule: req.rule, Path: req.path, Reason: reason, Fault: &events.Fault{Type: FaultType(req.action)}}
-	if req.packet != nil {
-		e.Request, e.RequestID, e.Handle = operation(req.packet), new(req.clientID), req.handleNumber()
-	}
-	s.record(e)
+	s.record(events.Event{
+		Kind:      events.FaultEnded,
+		Request:   operation(req.packet),
+		RequestID: new(req.clientID),
+		Path:      req.path,
+		Handle:    req.handleNumber(),
+		Rule:      req.rule,
+		Reason:    reason,
+		Fault:     &events.Fault{Type: FaultType(req.action)},
+	})
 }
 
 // endWaits records the end of every wait still in progress as the session

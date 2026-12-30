@@ -58,11 +58,8 @@ func withWhen(a Action, when When) Action {
 	case Drop:
 		a.When = when
 		return a
-	case Freeze:
-		a.When = when
-		return a
 	}
-	panic(fmt.Sprintf("sftpproxy: %T cannot end an upload", a))
+	panic(fmt.Sprintf("sftpproxy: %T cannot end a transfer", a))
 }
 
 // stored is a CorruptUpload on an open handle.
@@ -94,11 +91,7 @@ func (s *session) corruptStored(req *request) bool {
 	if st.Corruption == Truncate {
 		to = math.MaxUint64
 	}
-	changes := end > from && start < to
-	if st.Corruption == OmitRange {
-		changes = end > from
-	}
-	if !changes {
+	if end <= from || start >= to {
 		return false
 	}
 	level := slog.LevelDebug
@@ -118,26 +111,13 @@ func (s *session) corruptStored(req *request) bool {
 		for i := max(from, start) - start; i < min(to, end)-start; i++ {
 			w.Data[i] ^= 1
 		}
-	case Truncate, OmitRange:
-		// The bytes kept are those below the range and, for OmitRange,
-		// those after it, which move down to where the range began and so
-		// follow on from the bytes below it.
-		var kept []byte
-		if start < from {
-			kept = w.Data[:min(end, from)-start]
-		}
-		if st.Corruption == OmitRange && end > to {
-			kept = append(kept, w.Data[max(start, to)-start:]...)
-		}
-		switch {
-		case len(kept) == 0:
+	case Truncate:
+		if start >= from {
 			req.own = status(sftpwire.StatusOK)
-		case start >= from:
-			// Only OmitRange keeps bytes of a write that starts in its range
-			// or after it.
-			w.Offset = max(start, to) - st.Length
+			w.Data = nil
+		} else {
+			w.Data = w.Data[:from-start]
 		}
-		w.Data = kept
 	}
 	return true
 }

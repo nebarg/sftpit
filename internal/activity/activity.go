@@ -210,13 +210,11 @@ func (b *builder) fault(e events.Event) {
 	case e.RequestID != nil:
 		b.pending[requestKey{e.Session, *e.RequestID}] = e
 	case e.Connection == 0:
-		kind := "fault"
-		if e.Fault != nil && e.Fault.Type == events.ListenerDownFault {
-			kind = "outage"
-		}
-		l := b.newLine(e, kind)
+		// Only an outage that begins at once is no connection's.
+		l := b.newLine(e, "outage")
 		l.Outcome, l.Fault = ByFault, b.faultOf(e)
-	case e.Request == "connect" || e.Request == "authenticate":
+	default:
+		// A fault as the client connects or logs in.
 		c := b.connection(e.Connection)
 		if c.line == nil {
 			c.fault = &e
@@ -224,10 +222,6 @@ func (b *builder) fault(e events.Event) {
 		}
 		c.line.Outcome, c.line.Fault = ByFault, b.faultOf(e)
 		c.line.Requests = append(c.line.Requests, Request{Request: e.Request, Reply: OK, Outcome: ByFault, Fault: c.line.Fault})
-	default:
-		// A fault at a moment acts on the connection, whatever it is doing.
-		l := b.newLine(e, "fault")
-		l.Outcome, l.Fault = ByFault, b.faultOf(e)
 	}
 }
 

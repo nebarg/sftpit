@@ -21,8 +21,6 @@ func TestWrongSizeMisreportsStatReplies(t *testing.T) {
 		actual    uint64
 		reported  uint64
 	}{
-		{name: "size", wrongSize: sftpproxy.WrongSize{Size: 5}, actual: 100, reported: 5},
-		{name: "zero", wrongSize: sftpproxy.WrongSize{}, actual: 100, reported: 0},
 		{name: "larger", wrongSize: sftpproxy.WrongSize{Delta: 1024}, actual: 100, reported: 1124},
 		{name: "smaller", wrongSize: sftpproxy.WrongSize{Delta: -10}, actual: 100, reported: 90},
 		{name: "below zero", wrongSize: sftpproxy.WrongSize{Delta: math.MinInt64}, actual: 100, reported: 0},
@@ -66,7 +64,7 @@ func TestWrongSizeLeavesRepliesWithoutASize(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs syncBuffer
 		p, fb := startProxyOnFake(t, sftpproxy.Options{
-			Faults: on[*sftpwire.Stat](sftpproxy.WrongSize{Size: 5}),
+			Faults: on[*sftpwire.Stat](sftpproxy.WrongSize{Delta: 5}),
 			Logger: logs.logger(),
 		})
 		replies := []sftpwire.Packet{
@@ -155,7 +153,7 @@ func TestWrongSizeRewritesTheSizeInALongname(t *testing.T) {
 	}{
 		{
 			name:      "pkg/sftp",
-			wrongSize: sftpproxy.WrongSize{Size: 7},
+			wrongSize: sftpproxy.WrongSize{Delta: 7 - actual},
 			longname:  "-rw-r--r--    1 1000     1000         4096 Mar  4 05:06 f",
 			want:      "-rw-r--r--    1 1000     1000            7 Mar  4 05:06 f",
 		},
@@ -167,31 +165,31 @@ func TestWrongSizeRewritesTheSizeInALongname(t *testing.T) {
 		},
 		{
 			name:      "wider than its column",
-			wrongSize: sftpproxy.WrongSize{Size: 1 << 40},
+			wrongSize: sftpproxy.WrongSize{Delta: 1<<40 - actual},
 			longname:  "-rw-r--r--    1 1000     1000         4096 Mar  4 05:06 f",
 			want:      "-rw-r--r--    1 1000     1000 1099511627776 Mar  4 05:06 f",
 		},
 		{
 			name:      "a name with spaces",
-			wrongSize: sftpproxy.WrongSize{Size: 7},
+			wrongSize: sftpproxy.WrongSize{Delta: 7 - actual},
 			longname:  "-rw-r--r--    1 1000     1000         4096 Mar  4 05:06 my  4096 f",
 			want:      "-rw-r--r--    1 1000     1000            7 Mar  4 05:06 my  4096 f",
 		},
 		{
 			name:      "another size shown",
-			wrongSize: sftpproxy.WrongSize{Size: 7},
+			wrongSize: sftpproxy.WrongSize{Delta: 7 - actual},
 			longname:  "-rw-r--r--    1 1000     1000         4095 Mar  4 05:06 f",
 			want:      "-rw-r--r--    1 1000     1000         4095 Mar  4 05:06 f",
 		},
 		{
 			name:      "too few fields",
-			wrongSize: sftpproxy.WrongSize{Size: 7},
+			wrongSize: sftpproxy.WrongSize{Delta: 7 - actual},
 			longname:  "-rw-r--r-- 1 1000 1000",
 			want:      "-rw-r--r-- 1 1000 1000",
 		},
 		{
 			name:      "no longname",
-			wrongSize: sftpproxy.WrongSize{Size: 7},
+			wrongSize: sftpproxy.WrongSize{Delta: 7 - actual},
 		},
 	}
 

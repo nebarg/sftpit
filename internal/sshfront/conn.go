@@ -20,7 +20,6 @@ type Conn struct {
 	root           string
 	keyFingerprint string
 	clientVersion  string
-	authenticated  time.Time
 	server         *Server
 	gate           *gate
 
@@ -51,10 +50,6 @@ func (c *Conn) ClientVersion() string { return c.clientVersion }
 
 // RemoteAddr returns the client's address.
 func (c *Conn) RemoteAddr() net.Addr { return c.gate.RemoteAddr() }
-
-// Authenticated returns when the client finished logging in: when the
-// server, any Hooks.Authenticate having returned, went on to tell it.
-func (c *Conn) Authenticated() time.Time { return c.authenticated }
 
 // Server returns the server that accepted the connection.
 func (c *Conn) Server() *Server { return c.server }

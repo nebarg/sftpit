@@ -4,10 +4,9 @@
 // client path against the backend's default directory and tracks which path
 // each open handle refers to, so every request can be attributed to a file.
 // It can inject a fault into any request it forwards: delay, stall or fail
-// the request, or drop or freeze the connection or end the session, before
-// or after the backend acts, or at a moment whatever the client is doing. It
-// can also cut off an upload at a byte offset, corrupt what a download
-// reads and misreport sizes.
+// the request, drop or freeze the connection, or take the server down, before
+// or after the backend acts. It can also cut off or corrupt an upload or a
+// download, misreport sizes and hide files.
 package sftpproxy
 
 import (
@@ -49,7 +48,6 @@ var (
 	errBackendClosed = errors.New("sftpproxy: backend closed the session")
 	errStopped       = errors.New("sftpproxy: session stopped")
 	errDropped       = errors.New("sftpproxy: connection dropped by a fault")
-	errEnded         = errors.New("sftpproxy: session ended by a fault")
 )
 
 // Options configures a session.
@@ -74,28 +72,17 @@ type Options struct {
 	// which decide those requests themselves.
 	Faults func(Request) Fault
 
-	// Timers are the faults for moments in the session, rather than for
-	// requests. A Timer whose moment has passed fires as the session starts.
-	Timers []Timer
-
-	// MoreTimers, if set, delivers Timers once the session has started, such
-	// as those of a fault added during it. The session takes each one it
-	// receives before it ends, as it takes Timers, and one whose moment has
-	// passed fires as it arrives.
-	MoreTimers <-chan Timer
-
 	// Released, if set, is called as each Stall or Freeze is injected, and
 	// returns a channel that is closed to release the stalls and freezes
 	// then in progress, as their own Release does.
 	Released func() <-chan struct{}
 
 	// Conn is the client's connection, which Drop and Freeze act on. It is
-	// required if Faults, Timers or MoreTimers can give either.
+	// required if Faults can give either.
 	Conn Conn
 
 	// Listener is what the client's connection came in through, which
-	// ListenerDown takes down. It is required if Faults, Timers or
-	// MoreTimers can give one.
+	// ListenerDown takes down. It is required if Faults can give one.
 	Listener Listener
 
 	// ReplyOrder is the order in which replies reach the client. The zero
@@ -129,9 +116,8 @@ type Conn interface {
 
 // Listener accepts clients' connections.
 type Listener interface {
-	// Down refuses new connections for d, and if closeExisting closes
-	// every connection.
-	Down(d time.Duration, closeExisting bool)
+	// Down refuses new connections for d, and closes every connection.
+	Down(d time.Duration)
 }
 
 // Serve relays one SFTP session from client to backend until either side
@@ -161,7 +147,6 @@ func Serve(ctx context.Context, client, backend io.ReadWriteCloser, opts Options
 		record:    opts.Record,
 		waits:     make(map[*request]struct{}),
 		replies:   make(chan slot, maxQueuedReplies),
-		moments:   make(chan *request),
 		done:      make(chan struct{}),
 	}
 	if s.logger == nil {
@@ -182,20 +167,6 @@ func Serve(ctx context.Context, client, backend io.ReadWriteCloser, opts Options
 	if err := s.start(); err != nil {
 		s.stop(err)
 		return s.result()
-	}
-	// Every timer is checked before any is armed, so that a session refused
-	// for one never takes another's action.
-	for _, t := range opts.Timers {
-		if err := s.checkMoment(t.Action); err != nil {
-			s.stop(err)
-			return s.result()
-		}
-	}
-	for _, t := range opts.Timers {
-		s.arm(t)
-	}
-	if opts.MoreTimers != nil {
-		s.wg.Go(func() { s.armEach(opts.MoreTimers) })
 	}
 	s.wg.Go(func() { s.stop(s.relayReplies()) })
 	s.wg.Go(func() { s.stop(s.writeReplies()) })
@@ -235,14 +206,8 @@ type session struct {
 	mu sync.Mutex
 	// halted stops requests reaching the backend once a drop is under way.
 	halted bool
-	// fired stops replies reaching the client once a fault for a moment
-	// has fired.
-	fired bool
 	// unanswered counts the requests the backend has yet to answer.
 	unanswered int
-	// drained is closed once the backend has answered every request it was
-	// sent, after forwarding has stopped.
-	drained chan struct{}
 	// waits holds the requests whose faults are waiting, until each wait's
 	// end is recorded.
 	waits map[*request]struct{}
@@ -254,9 +219,6 @@ type session struct {
 	version []byte
 
 	replies chan slot
-	// moments carries a fault for a moment, once the backend has answered
-	// every request it was sent, to the goroutine writing replies.
-	moments chan *request
 
 	done     chan struct{}
 	stopOnce sync.Once
@@ -294,7 +256,7 @@ func (s *session) stop(err error) {
 }
 
 func (s *session) result() error {
-	if errors.Is(s.err, io.EOF) || errors.Is(s.err, errDropped) || errors.Is(s.err, errEnded) {
+	if errors.Is(s.err, io.EOF) || errors.Is(s.err, errDropped) {
 		return nil
 	}
 	return s.err
@@ -468,7 +430,7 @@ func (s *session) decide(req *request) error {
 		return nil
 	}
 	if !s.cut(req) && !s.cutRead(req) && !s.corrupt(req) && !s.corruptStored(req) {
-		f := s.faults(Request{Packet: req.packet, Path: req.path, Target: req.target})
+		f := s.faults(Request{Packet: req.packet, Path: req.path})
 		req.action, req.rule = f.Action, f.Rule
 		if err := s.checkFault(req.packet, req.action); err != nil {
 			return err
@@ -482,8 +444,6 @@ func (s *session) decide(req *request) error {
 			req.action, req.download = nil, &download{CorruptDownload: a}
 		case CorruptUpload:
 			req.action, req.stored = nil, &stored{CorruptUpload: a}
-		case Timed:
-			req.action, req.timed = nil, &a
 		case WrongSize:
 			req.action, req.wrongSize = nil, &a
 		}
@@ -499,31 +459,32 @@ func (s *session) decide(req *request) error {
 // checkFault reports an action that the session cannot apply to p.
 func (s *session) checkFault(p sftpwire.Packet, a Action) error {
 	switch a := a.(type) {
-	case Drop, Freeze, ListenerDown:
-		return s.checkTarget(a)
+	case Drop, Freeze:
+		if s.conn == nil {
+			return fmt.Errorf("sftpproxy: a %T fault needs Options.Conn", a)
+		}
+	case ListenerDown:
+		if s.listener == nil {
+			return errors.New("sftpproxy: a ListenerDown fault needs Options.Listener")
+		}
 	case PartialUpload:
 		if _, ok := p.(*sftpwire.Open); !ok {
 			return fmt.Errorf("sftpproxy: a PartialUpload fault is for OPEN, not %v", operation(p))
 		}
 		switch a.Result.(type) {
-		case Fail, Drop, Freeze:
+		case Fail, Drop:
 			return s.checkFault(p, a.Result)
 		}
-		return fmt.Errorf("sftpproxy: a PartialUpload result must be a Fail, Drop or Freeze, not %T", a.Result)
+		return fmt.Errorf("sftpproxy: a PartialUpload result must be a Fail or Drop, not %T", a.Result)
 	case PartialDownload:
 		if _, ok := p.(*sftpwire.Open); !ok {
 			return fmt.Errorf("sftpproxy: a PartialDownload fault is for OPEN, not %v", operation(p))
 		}
 		switch a.Result.(type) {
-		case Fail, Drop, Freeze:
+		case Fail, Drop:
 			return s.checkFault(p, a.Result)
 		}
-		return fmt.Errorf("sftpproxy: a PartialDownload result must be a Fail, Drop or Freeze, not %T", a.Result)
-	case Timed:
-		if _, ok := p.(*sftpwire.Open); !ok {
-			return fmt.Errorf("sftpproxy: a Timed fault is for OPEN, not %v", operation(p))
-		}
-		return s.checkMoment(a.Action)
+		return fmt.Errorf("sftpproxy: a PartialDownload result must be a Fail or Drop, not %T", a.Result)
 	case CorruptDownload:
 		if _, ok := p.(*sftpwire.Open); !ok {
 			return fmt.Errorf("sftpproxy: a CorruptDownload fault is for OPEN, not %v", operation(p))
@@ -545,22 +506,6 @@ func (s *session) checkFault(p sftpwire.Packet, a Action) error {
 		case *sftpwire.Open, *sftpwire.Stat, *sftpwire.LStat, *sftpwire.Remove, *sftpwire.Rename, *sftpwire.PosixRename:
 		default:
 			return fmt.Errorf("sftpproxy: a Hide fault is for OPEN, STAT, LSTAT, REMOVE, a rename or a READDIR entry, not %v", operation(p))
-		}
-	}
-	return nil
-}
-
-// checkTarget reports an action that needs a connection or listener the
-// session was not given.
-func (s *session) checkTarget(a Action) error {
-	switch a.(type) {
-	case Drop, Freeze:
-		if s.conn == nil {
-			return fmt.Errorf("sftpproxy: a %T fault needs Options.Conn", a)
-		}
-	case ListenerDown:
-		if s.listener == nil {
-			return errors.New("sftpproxy: a ListenerDown fault needs Options.Listener")
 		}
 	}
 	return nil
@@ -592,16 +537,13 @@ func (s *session) process(req *request) error {
 		case Hide:
 			s.answer(req.reply, replyTo(req, status(sftpwire.StatusNoSuchFile)))
 			return nil
-		case ListenerDown:
-			s.listener.Down(a.Duration, false)
 		}
 	}
 	return s.send(req)
 }
 
-// send forwards req to the backend, as two reads if it is a split READ,
-// unless a drop has stopped forwarding. Nothing reaches the backend after a
-// request whose drop comes after it.
+// send forwards req to the backend, unless a drop has stopped forwarding.
+// Nothing reaches the backend after a request whose drop comes after it.
 func (s *session) send(req *request) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
@@ -612,9 +554,6 @@ func (s *session) send(req *request) error {
 		return nil
 	}
 	s.unanswered++
-	if req.split != nil {
-		s.unanswered++
-	}
 	if endsSession(req.action) {
 		s.halted = true
 	}
@@ -622,9 +561,6 @@ func (s *session) send(req *request) error {
 
 	s.tracker.register(req)
 	b := sftpwire.AppendPacket(nil, req.proxyID, req.packet)
-	if req.split != nil {
-		b = sftpwire.AppendPacket(b, req.split.rest.proxyID, req.split.rest.packet)
-	}
 	if _, err := s.backend.Write(b); err != nil {
 		return fmt.Errorf("sftpproxy: write backend request: %w", err)
 	}
@@ -677,10 +613,6 @@ func (s *session) answered() {
 	var drop *request
 	if s.unanswered == 0 {
 		drop, s.completion.pendingDrop = s.completion.pendingDrop, nil
-		if s.drained != nil {
-			close(s.drained)
-			s.drained = nil
-		}
 	}
 	s.mu.Unlock()
 	if drop != nil {
@@ -783,27 +715,22 @@ func (s *session) relayReplies() error {
 		if err != nil {
 			return err
 		}
-		if h, ok := p.(*sftpwire.HandleReply); ok && req.timed != nil {
-			s.armTimed(req, h.Handle)
-		}
 		s.logRequest(req, p)
-		if req, p = joinReads(req, p); req != nil {
-			req.backendReply = replyName(p)
-			s.count(req, p)
-			flipBytes(req, p)
-			s.misreport(req, p)
-			emptied, err := s.rewriteEntries(req, p)
-			if err != nil {
-				return err
+		req.backendReply = replyName(p)
+		s.count(req, p)
+		flipBytes(req, p)
+		s.misreport(req, p)
+		emptied, err := s.rewriteEntries(req, p)
+		if err != nil {
+			return err
+		}
+		if emptied {
+			s.readOn(req)
+		} else {
+			if _, closed := req.packet.(*sftpwire.Close); closed {
+				s.recordTransfer(req.handle, events.ClosedByClient)
 			}
-			if emptied {
-				s.readOn(req)
-			} else {
-				if _, closed := req.packet.(*sftpwire.Close); closed {
-					s.recordTransfer(req.handle, events.ClosedByClient)
-				}
-				s.deliver(req, p)
-			}
+			s.deliver(req, p)
 		}
 		s.answered()
 	}
@@ -827,20 +754,15 @@ func (s *session) deliver(req *request, reply sftpwire.Packet) {
 		s.wg.Go(func() { s.holdReply(req, reply) })
 	case Fail:
 		s.answer(req.reply, replyTo(req, status(a.Status)))
-	case ListenerDown:
-		s.listener.Down(a.Duration, false)
-		s.answer(req.reply, replyTo(req, reply))
 	}
 }
 
 // endsSession reports whether a ends the session where it acts: a Drop,
-// Freeze or EndSession, or a ListenerDown that closes every connection.
+// Freeze or ListenerDown.
 func endsSession(a Action) bool {
-	switch a := a.(type) {
-	case Drop, Freeze, EndSession:
+	switch a.(type) {
+	case Drop, Freeze, ListenerDown:
 		return true
-	case ListenerDown:
-		return a.CloseExisting
 	}
 	return false
 }
@@ -858,20 +780,13 @@ func (s *session) writeReplies() error {
 		var next slot
 		select {
 		case next = <-s.replies:
-		case m := <-s.moments:
-			return s.drop(m)
 		case <-s.done:
 			return errStopped
 		}
 		select {
-		case m := <-s.moments:
-			return s.drop(m)
 		case out := <-next:
 			if out.drop != nil {
 				return s.drop(out.drop)
-			}
-			if s.hasFired() {
-				return s.awaitMoment()
 			}
 			// Recording first means that a client never has a reply whose
 			// event the run's activity does not show yet.
@@ -890,17 +805,14 @@ func (s *session) writeReplies() error {
 	}
 }
 
-// drop ends the session at req's Drop, Freeze, EndSession or ListenerDown
-// that closes every connection. All but an EndSession act on the
-// connection, so the client sees it fail rather than the session close in
+// drop ends the session at req's Drop, Freeze or ListenerDown. Each acts on
+// the connection, so the client sees it fail rather than the session close in
 // an orderly way.
 func (s *session) drop(req *request) error {
 	var err error
 	switch a := req.action.(type) {
-	case EndSession:
-		return errEnded
 	case ListenerDown:
-		s.listener.Down(a.Duration, true)
+		s.listener.Down(a.Duration)
 	case Drop:
 		if a.Reset {
 			err = s.conn.Reset()
@@ -933,13 +845,12 @@ func (s *session) logFault(req *request) {
 
 // injection describes req's fault.
 func (s *session) injection(req *request) injection {
-	in := injection{path: req.path, target: req.target}
-	when := "timer"
-	if req.packet != nil {
-		in.request = operation(req.packet)
-		when = req.action.when().String()
+	in := injection{
+		request: operation(req.packet),
+		path:    req.path,
+		target:  req.target,
+		fault:   Describe(req.action, req.action.when().String()),
 	}
-	in.fault = Describe(req.action, when)
 	if req.cut {
 		in.fault.settings = append(in.fault.settings, setting{"cutoff", req.cutoff})
 		switch p := req.packet.(type) {

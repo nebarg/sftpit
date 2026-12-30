@@ -40,21 +40,6 @@ func TestCorruptUploadStoresOneFileHoweverItIsWritten(t *testing.T) {
 			stored:     file,
 		},
 		{
-			name:       "omit a range",
-			corruption: sftpproxy.CorruptUpload{Corruption: sftpproxy.OmitRange, Offset: 70_000, Length: 50_000},
-			stored:     slices.Concat(file[:70_000], file[120_000:]),
-		},
-		{
-			name:       "omit the end",
-			corruption: sftpproxy.CorruptUpload{Corruption: sftpproxy.OmitRange, Offset: 150_000, Length: 50_000},
-			stored:     file[:150_000],
-		},
-		{
-			name:       "omit beyond the end",
-			corruption: sftpproxy.CorruptUpload{Corruption: sftpproxy.OmitRange, Offset: 150_000, Length: 1 << 40},
-			stored:     file[:150_000],
-		},
-		{
 			name:       "flip bytes",
 			corruption: sftpproxy.CorruptUpload{Corruption: sftpproxy.FlipBytes, Offset: 99_990, Length: 30},
 			stored:     flipped,
@@ -140,27 +125,19 @@ func readFile(t *testing.T, c *rawClient, name string) []byte {
 
 func TestCorruptUploadForwardsOnlyWhatItStores(t *testing.T) {
 	truncate := sftpproxy.CorruptUpload{Corruption: sftpproxy.Truncate, Offset: 100}
-	omit := sftpproxy.CorruptUpload{Corruption: sftpproxy.OmitRange, Offset: 100, Length: 50}
 	tests := []struct {
 		name       string
 		corruption sftpproxy.CorruptUpload
 		// write is the offset and length of the client's write.
 		write read
-		// keep are the ranges of the write's bytes that reach the backend,
-		// in order, at offset; none means the write never does.
-		offset uint64
-		keep   [][2]int
+		// keep is how many of the write's bytes, from its first, reach the
+		// backend; 0 means the write never does.
+		keep int
 	}{
-		{"truncate below", truncate, read{0, 100}, 0, [][2]int{{0, 100}}},
-		{"truncate across", truncate, read{90, 20}, 90, [][2]int{{0, 10}}},
-		{"truncate beyond", truncate, read{100, 20}, 0, nil},
-		{"omit below", omit, read{80, 20}, 80, [][2]int{{0, 20}}},
-		{"omit within", omit, read{110, 20}, 0, nil},
-		{"omit across the start", omit, read{90, 20}, 90, [][2]int{{0, 10}}},
-		{"omit across the end", omit, read{140, 20}, 100, [][2]int{{10, 20}}},
-		{"omit across both", omit, read{90, 70}, 90, [][2]int{{0, 10}, {60, 70}}},
-		{"omit after", omit, read{150, 20}, 100, [][2]int{{0, 20}}},
-		{"flip outside", sftpproxy.CorruptUpload{Corruption: sftpproxy.FlipBytes, Offset: 100, Length: 5}, read{105, 20}, 105, [][2]int{{0, 20}}},
+		{"truncate below", truncate, read{0, 100}, 100},
+		{"truncate across", truncate, read{90, 20}, 10},
+		{"truncate beyond", truncate, read{100, 20}, 0},
+		{"flip outside", sftpproxy.CorruptUpload{Corruption: sftpproxy.FlipBytes, Offset: 100, Length: 5}, read{105, 20}, 20},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,17 +146,13 @@ func TestCorruptUploadForwardsOnlyWhatItStores(t *testing.T) {
 				openForUpload(t, p, fb, "h")
 
 				w := write("h", tt.write.offset, int(tt.write.length))
-				var kept []byte
-				for _, k := range tt.keep {
-					kept = append(kept, w.Data[k[0]:k[1]]...)
-				}
 				p.client.send(t, 2, w)
-				if tt.keep == nil {
+				if tt.keep == 0 {
 					fb.assertNoRequest(t)
 				} else {
 					req := fb.next(t)
-					if got, ok := req.packet.(*sftpwire.Write); !ok || got.Offset != tt.offset || !bytes.Equal(got.Data, kept) {
-						t.Fatalf("backend received %#v, want a write of %v at %d", req.packet, kept, tt.offset)
+					if got, ok := req.packet.(*sftpwire.Write); !ok || got.Offset != tt.write.offset || !bytes.Equal(got.Data, w.Data[:tt.keep]) {
+						t.Fatalf("backend received %#v, want a write of %v at %d", req.packet, w.Data[:tt.keep], tt.write.offset)
 					}
 					fb.reply(t, req.id, status(sftpwire.StatusOK))
 				}
@@ -191,7 +164,7 @@ func TestCorruptUploadForwardsOnlyWhatItStores(t *testing.T) {
 
 func TestCorruptUploadIsReservedBeforeItsFirstChange(t *testing.T) {
 	const at, length = 100, 50
-	for _, corruption := range []sftpproxy.Corruption{sftpproxy.Truncate, sftpproxy.OmitRange, sftpproxy.FlipBytes} {
+	for _, corruption := range []sftpproxy.Corruption{sftpproxy.Truncate, sftpproxy.FlipBytes} {
 		for _, reserved := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%v/reserved %v", corruption, reserved), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {

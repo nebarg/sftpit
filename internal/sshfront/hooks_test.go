@@ -80,7 +80,6 @@ func TestHooksRunBeforeTheHandshakeAndBeforeTheClientIsLoggedIn(t *testing.T) {
 				t.Fatal("the client logged in while the Authenticate hook was running")
 			case <-time.After(100 * time.Millisecond):
 			}
-			released := time.Now()
 			release <- struct{}{}
 
 			client := testutil.Receive(t, dialed)
@@ -91,9 +90,6 @@ func TestHooksRunBeforeTheHandshakeAndBeforeTheClientIsLoggedIn(t *testing.T) {
 			conn := openSFTP(t, client, conns)
 			if conn.ID() != connected.id {
 				t.Errorf("handler's conn.ID() = %d, want %d, the hooks' connection", conn.ID(), connected.id)
-			}
-			if conn.Authenticated().Before(released) {
-				t.Errorf("conn.Authenticated() = %v, want after the hook returned at %v", conn.Authenticated(), released)
 			}
 		})
 	}

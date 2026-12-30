@@ -20,9 +20,6 @@ type Request struct {
 	// handle is unknown.
 	Path string
 
-	// Target is a rename's canonical destination.
-	Target string
-
 	// Entry is set when Faults is asked about one entry of a READDIR reply
 	// rather than about a request: Packet is then the READDIR, and Path is
 	// the entry's path. Only a WrongSize or Hide applies to an entry.
@@ -58,12 +55,12 @@ func (w When) String() string {
 	return "before"
 }
 
-// Action is a fault for one request: a Delay, Stall, Fail, Drop, Freeze,
-// EndSession or ListenerDown, for an OPEN, a PartialUpload, PartialDownload,
-// CorruptDownload, CorruptUpload or Timed, for a STAT, LSTAT, FSTAT or
-// READDIR entry, a WrongSize, or for an OPEN, STAT, LSTAT, REMOVE, rename or
-// READDIR entry, a Hide. What else an action holds back depends on the
-// session's ReplyOrder.
+// Action is a fault for one request: a Delay, Stall, Fail, Drop, Freeze or
+// ListenerDown, for an OPEN, a PartialUpload, PartialDownload,
+// CorruptDownload or CorruptUpload, for a STAT, LSTAT, FSTAT or READDIR
+// entry, a WrongSize, or for an OPEN, STAT, LSTAT, REMOVE, rename or READDIR
+// entry, a Hide. What else an action holds back depends on the session's
+// ReplyOrder.
 type Action interface {
 	when() When
 }
@@ -104,13 +101,6 @@ type Drop struct {
 	Reset bool
 }
 
-// EndSession ends the SFTP session where Drop would close the connection,
-// closing the session's channel but not the connection, as a server does
-// when it ends an idle session in an orderly way.
-type EndSession struct {
-	When When
-}
-
 // Freeze stops all traffic on the client's connection where Drop would close
 // it, so the client sees neither replies nor a close and its SSH keepalives
 // go unanswered. The connection is closed once Release is closed or Limit
@@ -123,13 +113,11 @@ type Freeze struct {
 
 // ListenerDown takes down the listener the client's connection came in
 // through for Duration, so that new connections are refused, where Drop
-// would close the connection. If CloseExisting, every connection is closed
-// as well, the client's own included, and the session ends as it does at a
-// Drop. Otherwise the session carries on.
+// would close the connection. Every connection is closed as well, the
+// client's own included, so the session ends as it does at a Drop.
 type ListenerDown struct {
-	When          When
-	Duration      time.Duration
-	CloseExisting bool
+	When     When
+	Duration time.Duration
 }
 
 // PartialUpload is chosen for an OPEN to cut off uploads through the handle
@@ -138,13 +126,13 @@ type ListenerDown struct {
 // below Cutoff goes through. A write that crosses Cutoff is trimmed to the
 // bytes below it and gets Result once the backend has stored them. A write at
 // or beyond Cutoff gets Result without reaching the backend. Result is a
-// Fail, Drop or Freeze, and its When is ignored.
+// Fail or Drop, and its When is ignored.
 //
 // With a Fail, writes below Cutoff still succeed once the cutoff is reached,
 // so a client that sends the whole file stores exactly its first Cutoff
-// bytes, whatever order its writes arrive in. A Drop or Freeze takes effect
-// at the first write that reaches Cutoff, so the same holds for a client that
-// sends its writes in offset order.
+// bytes, whatever order its writes arrive in. A Drop takes effect at the first
+// write that reaches Cutoff, so the same holds for a client that sends its
+// writes in offset order.
 type PartialUpload struct {
 	Cutoff uint64
 	Result Action
@@ -160,10 +148,10 @@ type PartialUpload struct {
 // or beyond it. Each read is decided by its offset and length alone. A read
 // below Cutoff goes through. A read that crosses Cutoff is shortened to end
 // there, so the client gets short data. A read at or beyond Cutoff gets
-// Result without reaching the backend. Result is a Fail, Drop or Freeze,
-// and its When is ignored. A client that reads in offset order therefore
-// receives exactly the bytes below Cutoff before Result, and the file
-// itself is unchanged.
+// Result without reaching the backend. Result is a Fail or Drop, and its
+// When is ignored. A client that reads in offset order therefore receives
+// exactly the bytes below Cutoff before Result, and the file itself is
+// unchanged.
 type PartialDownload struct {
 	Cutoff uint64
 	Result Action
@@ -183,7 +171,7 @@ type CorruptDownload struct {
 	Corruption Corruption
 	Offset     uint64
 
-	// Length is how many bytes OmitRange or FlipBytes acts on.
+	// Length is how many bytes FlipBytes acts on.
 	Length uint64
 
 	// Reserve, if set, is called when the corruption would first change a
@@ -199,9 +187,8 @@ type CorruptDownload struct {
 // judged by the offsets they carry, as a PartialUpload's are.
 type CorruptUpload struct {
 	// Corruption is what the writes store: Truncate stores nothing at or
-	// beyond Offset, OmitRange stores nothing of the Length bytes at Offset
-	// and stores every later byte Length bytes earlier, and FlipBytes flips
-	// the lowest bit of each of the Length bytes at Offset.
+	// beyond Offset, and FlipBytes flips the lowest bit of each of the
+	// Length bytes at Offset.
 	Corruption Corruption
 	Offset     uint64
 	Length     uint64
@@ -222,13 +209,6 @@ const (
 	// it ends there.
 	Truncate Corruption = iota
 
-	// OmitRange serves the file without the Length bytes at Offset, so that
-	// every later byte comes Length bytes earlier. A read that crosses
-	// Offset becomes two backend reads, of the bytes on either side, whose
-	// data is joined, because a client that does not expect a short read
-	// before the end of a file may skip bytes after one.
-	OmitRange
-
 	// FlipBytes flips the lowest bit of each of the Length bytes at Offset,
 	// so that each one changes and text stays mostly printable.
 	FlipBytes
@@ -239,7 +219,7 @@ const (
 func checkCorruption(fault string, c Corruption, offset, length uint64) error {
 	switch c {
 	case Truncate:
-	case OmitRange, FlipBytes:
+	case FlipBytes:
 		if length == 0 || length > math.MaxUint64-offset {
 			return fmt.Errorf("sftpproxy: a %s %v of %d bytes at %d does not fit a file", fault, c, length, offset)
 		}
@@ -264,45 +244,18 @@ func (c Corruption) String() string {
 	switch c {
 	case Truncate:
 		return "truncate"
-	case OmitRange:
-		return "omit_range"
 	case FlipBytes:
 		return "flip_bytes"
 	}
 	return fmt.Sprintf("Corruption(%d)", int(c))
 }
 
-// Timed is chosen for an OPEN to take Action once the handle the OPEN
-// returns has been open for After, unless the handle is closed first,
-// whatever the client is doing then. Action is a Drop, Freeze, EndSession
-// or ListenerDown, and its When is ignored. Reserve, if set, is called as
-// the moment comes; if it returns false, nothing happens.
-type Timed struct {
-	After   time.Duration
-	Action  Action
-	Reserve func() bool
-}
-
-// Timer is a fault for a moment in a session rather than for a request. At
-// At, whatever the client is doing, the session takes Action, a Drop,
-// Freeze, EndSession or ListenerDown, whose When is ignored. Reserve, if
-// set, is called as the moment comes; if it returns false, nothing happens.
-// Rule is the rule that timed it, which the session's events name.
-type Timer struct {
-	At      time.Time
-	Action  Action
-	Reserve func() bool
-	Rule    string
-}
-
 // WrongSize is chosen for a STAT, LSTAT or FSTAT, or for an entry of a
-// READDIR reply, to misreport the size in the backend's reply: as Size or,
-// if Delta is not zero, as the true size plus Delta, but never below 0 or
-// above the largest uint64. In a READDIR entry, the size in the longname
-// changes too, if the longname shows the true size where ls -l does. The file
-// itself is unchanged.
+// READDIR reply, to misreport the size in the backend's reply as the true
+// size plus Delta, but never below 0 or above the largest uint64. In a
+// READDIR entry, the size in the longname changes too, if the longname shows
+// the true size where ls -l does. The file itself is unchanged.
 type WrongSize struct {
-	Size  uint64
 	Delta int64
 }
 
@@ -314,14 +267,11 @@ type Hide struct{}
 
 // reported returns the size to report for a file of size actual.
 func (a WrongSize) reported(actual uint64) uint64 {
-	switch {
-	case a.Delta > 0:
-		return actual + min(uint64(a.Delta), math.MaxUint64-actual)
-	case a.Delta < 0:
+	if a.Delta < 0 {
 		// Negating in uint64 gives the magnitude even of math.MinInt64.
 		return actual - min(-uint64(a.Delta), actual)
 	}
-	return a.Size
+	return actual + min(uint64(a.Delta), math.MaxUint64-actual)
 }
 
 func (a Delay) when() When        { return a.When }
@@ -329,22 +279,20 @@ func (a Stall) when() When        { return a.When }
 func (a Fail) when() When         { return a.When }
 func (a Drop) when() When         { return a.When }
 func (a Freeze) when() When       { return a.When }
-func (a EndSession) when() When   { return a.When }
 func (a ListenerDown) when() When { return a.When }
 func (a Hide) when() When         { return Before }
 
 // A session takes a PartialUpload, PartialDownload, CorruptDownload,
-// CorruptUpload, Timed or WrongSize off
-// its request before acting on any, so their when is never asked.
+// CorruptUpload or WrongSize off its request before acting on any, so their
+// when is never asked.
 func (a PartialUpload) when() When   { return Before }
 func (a PartialDownload) when() When { return Before }
 func (a CorruptDownload) when() When { return Before }
 func (a CorruptUpload) when() When   { return Before }
-func (a Timed) when() When           { return Before }
 func (a WrongSize) when() When       { return Before }
 
 // FaultType names a's type, as a configuration and events give it. A
-// PartialUpload or Timed has none of its own, so it returns "" for them.
+// PartialUpload has none of its own, so it returns "" for one.
 func FaultType(a Action) events.FaultType {
 	switch a.(type) {
 	case Delay:
@@ -357,8 +305,6 @@ func FaultType(a Action) events.FaultType {
 		return events.CloseConnectionFault
 	case Freeze:
 		return events.FreezeConnectionFault
-	case EndSession:
-		return events.CloseSubsystemFault
 	case ListenerDown:
 		return events.ListenerDownFault
 	case Hide:
@@ -413,7 +359,7 @@ func settings(a Action) []setting {
 	case Freeze:
 		return []setting{{"limit", a.Limit}}
 	case ListenerDown:
-		return []setting{{"duration", a.Duration}, {"close_existing", a.CloseExisting}}
+		return []setting{{"duration", a.Duration}, {"close_existing", true}}
 	}
 	return nil
 }

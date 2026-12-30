@@ -387,13 +387,13 @@ func (s *Server) sleep(d time.Duration) bool {
 // Down takes the server down for d. It closes every listener Serve accepts
 // on, so that new connections are refused, and Serve listens on each one's
 // address again once d has passed. A connection accepted as the outage
-// begins is closed at once. If closeExisting, Down also closes every
-// connection, as Conn.Close does. Down while the server is down extends the
-// outage if it would end later. Down does nothing while Pause ends the
-// connections, so that no fault of what served them outlasts it, or after a
-// Pause that failed, until Resume. Once Pause has returned, an outage can
-// begin while admission is closed, and lasts beyond Resume.
-func (s *Server) Down(d time.Duration, closeExisting bool) {
+// begins is closed at once, and Down closes every other connection, as
+// Conn.Close does. Down while the server is down extends the outage if it
+// would end later. Down does nothing while Pause ends the connections, so
+// that no fault of what served them outlasts it, or after a Pause that
+// failed, until Resume. Once Pause has returned, an outage can begin while
+// admission is closed, and lasts beyond Resume.
+func (s *Server) Down(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.ending {
@@ -414,12 +414,10 @@ func (s *Server) Down(d time.Duration, closeExisting bool) {
 	case until.After(o.until):
 		o.until = until
 	}
-	if closeExisting {
-		// Down acts on every connection it can, and has no caller to tell
-		// of one it could not close.
-		for g := range s.conns {
-			_ = g.closeNormally()
-		}
+	// Down acts on every connection it can, and has no caller to tell of one
+	// it could not close.
+	for g := range s.conns {
+		_ = g.closeNormally()
 	}
 }
 
@@ -685,7 +683,6 @@ func (s *Server) handshakeConfig(ctx context.Context, conn *Conn) *ssh.ServerCon
 		if s.hooks.Authenticate != nil {
 			s.hooks.Authenticate(ctx, conn)
 		}
-		conn.authenticated = time.Now()
 	}
 	return &cfg
 }
