@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/nebarg/sftpit/internal/sftpproxy"
@@ -87,7 +88,9 @@ func TestOpenSSHOnACutOffDownload(t *testing.T) {
 						n, err := f.Read(buf)
 						got = append(got, buf[:n]...)
 						if err != nil {
-							if errors.Is(err, io.EOF) {
+							// A lost connection's error can wrap the io.EOF
+							// that ended it, which is not the file's end.
+							if errors.Is(err, io.EOF) && !errors.Is(err, sftp.ErrSSHFxConnectionLost) {
 								t.Errorf("the download ended with EOF, want %v", tt.result)
 							}
 							break
